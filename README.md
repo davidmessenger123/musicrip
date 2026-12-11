@@ -1,0 +1,126 @@
+# MusicRip
+
+Rip CDs to FLAC or MP3, and burn an album to a blank CD in proper Audio CD format for older stereos and cars.
+
+![MusicRip](screenshot-rip.png)
+
+Two modes, one window:
+
+- **Rip** — scans the CD, picks FLAC or MP3, and saves the tracks under `<music folder>/<artist>/<album>/`. Track names are `track-XX - <title>.<ext>` when the album has titles (see below), otherwise `track-XX.<ext>`.
+- **Burn** — picks an album folder, converts its tracks to stereo 44.1 kHz audio, and writes an Audio CD (via `wodim`) that plays in older stereos.
+
+FLAC and MP3 use `ffmpeg`; ripping reads the disc with `cdparanoia`. Both modes refuse to overwrite an existing album folder.
+
+## Track metadata
+
+After a scan, MusicRip can look up the album on MusicBrainz by the disc's exact TOC (track count and sector begins). The match is shown in the panel and applied on **Use** — the artist and album folder names, and the track titles above. It is only informational until you confirm it: the album name field still gates the overwrite check, and a manual album name stays as usual. **Skip** ignores the lookup and leaves the manual name field as-is. Nothing is ripped without a scan, and the lookup requires network access.
+
+No drive connected? The window stays usable — it tells you to connect one and waits for you to plug it in.
+
+## Install (another Omarchy device)
+
+MusicRip is a regular Qt 6 / CMake app, built and installed by hand — it is not an Omarchy package yet. Everything below assumes an Omarchy machine (Arch-based Linux) with a CD drive connected. The app ships, the first install, from a clone of this repository.
+
+1. **Get the code**
+
+   ```sh
+   gh repo clone davidmessenger123/musicrip ~/Work/musicrip
+   cd ~/Work/musicrip
+   ```
+
+   (or `git clone https://github.com/davidmessenger123/musicrip.git ~/Work/musicrip`; `gh` just follows the credential helper you already have).
+
+2. **Install the dependencies**
+
+   These are the tools the app drives, plus the build toolchain and Qt 6:
+
+   - **Ripping:** `cdparanoia`
+   - **Encoding and burn input:** `ffmpeg` (FLAC and MP3 encoders, both included in Arch's `ffmpeg`)
+   - **Burning:** `wodim`
+   - **Build:** `base-devel`, `cmake`, `qt6-base`, `qt6-declarative`, `qt6-svg`, `ffmpeg`
+
+   On Omarchy:
+
+   ```sh
+   omarchy-pkg-add base-devel cmake qt6-base qt6-declarative qt6-svg ffmpeg cdparanoia wodim
+   ```
+
+   or with pacman directly:
+
+   ```sh
+   sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg ffmpeg cdparanoia wodim
+   ```
+
+   Refresh after the package manager finishes, then build and install for your user:
+
+   ```sh
+   cd ~/Work/musicrip
+   bin/build
+   cmake --install build --prefix ~/.local
+   ```
+
+   That puts MusicRip in the Omarchy app launcher (`Super + Space`), as `musicrip`, with its icon and `.desktop` entry in `~/.local/share/applications`.
+
+3. **Check it works**
+
+   ```sh
+   bin/test
+   ```
+
+   Runs the full suite offscreen — the real `Main.qml` window, the real theme and translator, and fake rip/burn tools — so no CD drive is needed. See [Development](#development) below.
+
+4. **Launch it**
+
+   `Super + Space`, search for `MusicRip`. Or run `~/.local/bin/musicrip`.
+
+### Update
+
+```sh
+cd ~/Work/musicrip
+git pull
+bin/build
+cmake --install build --prefix ~/.local
+```
+
+### Uninstall
+
+```sh
+cd ~/Work/musicrip
+xargs rm < build/install_manifest.txt   # the files cmake --install installed
+rm -rf ~/Work/musicrip                  # optional: the clone
+```
+
+The desktop file, icon, and license are removed by the same line; nothing outside the repo is touched.
+
+## Requirements
+
+- `cdparanoia` (ripping)
+- `ffmpeg` with FLAC and MP3 encoders (encoding and burn input)
+- `wodim` (burning)
+- Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-svg`) and CMake at build time
+- A CD drive for ripping or burning; without one the window still opens and tells you to connect one
+
+Music folder defaults to `~/Music`. The metadata lookup (MusicBrainz) requires network access; scanning, ripping, and burning work offline.
+
+## Keyboard
+
+- `Space` — the primary action in the current mode (Scan / Rip / Burn)
+- `1` — Rip mode
+- `2` — Burn mode
+- `Q` — quit
+- `?` — show the shortcuts
+
+## Development
+
+```sh
+bin/build   # configure and build into build/
+bin/test    # builds and runs the suite with QT_QPA_PLATFORM=offscreen
+```
+
+The tests drive the real `Main.qml` offscreen and stub the rip/burn tools, so no CD drive is needed; `bin/test -V` shows every Qt test function as it runs.
+
+CI lives in `.github/workflows/test.yml`. It builds and tests on Arch on every push, reading its dependency list from the PKGBUILD in `omacom/omarchy-pkgs` — the app's package recipe is not in this repository yet, so that workflow does not go green until the recipe lands there. The local check is `bin/test`, always.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

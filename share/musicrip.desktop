@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MusicRip
+Comment=Rip and burn CDs
+Exec=musicrip %f
+Icon=musicrip
+Terminal=false
+Categories=Utility;
+StartupWMClass=musicrip

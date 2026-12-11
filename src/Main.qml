@@ -1,0 +1,541 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+import QtQuick.Window
+
+ApplicationWindow {
+    id: win
+    width: 960
+    height: 680
+    minimumWidth: 640
+    minimumHeight: 460
+    visible: true
+    title: "MusicRip"
+    color: theme.background
+
+    Material.theme: theme.light ? Material.Light : Material.Dark
+    Material.accent: theme.accent
+    Material.background: theme.background
+    Material.foreground: theme.foreground
+
+    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool busy: backend.status === "scanning" || backend.status === "ripping" || backend.status === "burning"
+
+    readonly property bool textFocused: deviceField.activeFocus || albumNameField.activeFocus || burnDeviceField.activeFocus
+
+    Shortcut {
+        sequence: "Space"
+        enabled: !win.busy && !win.textFocused
+        onActivated: primaryAction()
+    }
+    Shortcut {
+        sequence: "?"
+        enabled: !win.textFocused
+        onActivated: help.opened ? help.close() : help.open()
+    }
+    Shortcut {
+        sequence: "Q"
+        enabled: !win.textFocused
+        onActivated: Qt.quit()
+    }
+    Shortcut {
+        sequence: "1"
+        enabled: !win.busy && !win.textFocused
+        onActivated: backend.setMode("rip")
+    }
+    Shortcut {
+        sequence: "2"
+        enabled: !win.busy && !win.textFocused
+        onActivated: {
+            backend.setMode("burn");
+            backend.refreshAlbums();
+        }
+    }
+
+    function primaryAction() {
+        if (backend.mode === "burn") {
+            backend.startBurn();
+        } else if (backend.hasTracks()) {
+            backend.startRip();
+        } else {
+            backend.scan();
+        }
+    }
+
+    function formatTime(seconds) {
+        var total = Math.floor(seconds);
+        var m = Math.floor(total / 60);
+        var s = total % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: win.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        RowLayout {
+            id: tabRow
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 20
+            spacing: 10
+
+            Button {
+                objectName: "tabRip"
+                text: qsTr("Rip")
+                highlighted: backend.mode === "rip"
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                onClicked: backend.setMode("rip")
+            }
+            Button {
+                objectName: "tabBurn"
+                text: qsTr("Burn")
+                highlighted: backend.mode === "burn"
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                onClicked: {
+                    backend.setMode("burn");
+                    backend.refreshAlbums();
+                }
+            }
+        }
+
+        Item {
+            id: panelsArea
+            anchors.top: tabRow.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: progressArea.top
+            anchors.topMargin: 14
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            anchors.bottomMargin: 10
+
+            Item {
+                id: ripPanel
+                objectName: "ripPanel"
+                anchors.fill: parent
+                visible: backend.mode === "rip"
+
+                Item {
+                    id: deviceRow
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Device")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        TextField {
+                            id: deviceField
+                            objectName: "device"
+                            Layout.fillWidth: true
+                            text: backend.device
+                            placeholderText: "/dev/sr0"
+                            onTextChanged: backend.setDevice(text)
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "refreshButton"
+                            text: qsTr("Refresh")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.refreshDevices()
+                        }
+                    }
+                }
+
+                Item {
+                    id: albumRow
+                    anchors.top: deviceRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Album")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        TextField {
+                            id: albumNameField
+                            objectName: "albumName"
+                            Layout.fillWidth: true
+                            text: backend.albumName
+                            placeholderText: qsTr("Album title")
+                            onTextChanged: backend.setAlbumName(text)
+                            Material.roundedScale: theme.radius
+                        }
+                    }
+                }
+
+                Item {
+                    id: formatRow
+                    anchors.top: albumRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Format")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        Button {
+                            objectName: "formatFlac"
+                            text: "FLAC"
+                            highlighted: backend.format === "flac"
+                            Material.roundedScale: theme.radius
+                            font.pixelSize: 14
+                            onClicked: backend.setFormat("flac")
+                        }
+                        Button {
+                            objectName: "formatMp3"
+                            text: "MP3"
+                            highlighted: backend.format === "mp3"
+                            Material.roundedScale: theme.radius
+                            font.pixelSize: 14
+                            onClicked: backend.setFormat("mp3")
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            objectName: "scanButton"
+                            text: qsTr("Scan")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.scan()
+                        }
+                        Button {
+                            objectName: "ripButton"
+                            text: qsTr("Rip")
+                            highlighted: true
+                            enabled: backend.tracks.length > 0 && !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.startRip()
+                        }
+                    }
+                }
+
+                Item {
+                    id: metadataPanel
+                    objectName: "metadataPanel"
+                    anchors.top: formatRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 12
+                    height: backend.mode === "rip" && backend.tracks.length > 0 && backend.metadataState !== "dismissed" ? 46 : 0
+                    clip: true
+                    visible: height > 0
+
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            id: metadataInfo
+                            objectName: "metadataInfo"
+                            Layout.fillWidth: true
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                            wrapMode: Text.WordWrap
+                            visible: backend.metadataState === "searching" || backend.metadataState === "found" || backend.metadataState === "none" || backend.metadataState === "applied"
+                            text: backend.metadataState === "searching"
+                                  ? qsTr("Looking up MusicBrainz…")
+                                : backend.metadataState === "found"
+                                  ? qsTr("Detected: ") + backend.metadataArtist + " — " + backend.metadataAlbum
+                                : backend.metadataState === "none"
+                                  ? qsTr("No match found — enter the album name manually")
+                                : qsTr("Applied") + ": " + backend.metadataArtist + " — " + backend.metadataAlbum
+                        }
+                        Button {
+                            objectName: "metadataButton"
+                            text: qsTr("Find release info")
+                            visible: backend.metadataState === "idle"
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.detectMetadata()
+                        }
+                        Button {
+                            objectName: "useMetadataButton"
+                            text: qsTr("Use")
+                            highlighted: true
+                            visible: backend.metadataState === "found"
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.useMetadata()
+                        }
+                        Button {
+                            objectName: "skipMetadataButton"
+                            text: qsTr("Skip")
+                            visible: backend.metadataState === "found"
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.skipMetadata()
+                        }
+                    }
+                }
+
+                ListView {
+                    objectName: "trackList"
+                    anchors.top: metadataPanel.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: 12
+                    visible: backend.tracks.length > 0
+                    clip: true
+                    model: backend.tracks
+                    delegate: Label {
+                        text: {
+                            var title = backend.trackTitles[modelData.number - 1];
+                            return title && title.length > 0
+                                   ? modelData.number + ".  " + title + "  (" + win.formatTime(modelData.seconds) + ")"
+                                   : modelData.number + ".  " + win.formatTime(modelData.seconds);
+                        }
+                        width: ListView.view ? ListView.view.width : 600
+                        height: 22
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignLeft
+                        color: theme.foreground
+                        font.pixelSize: 13
+                        font.family: "monospace"
+                    }
+                }
+            }
+
+            Item {
+                id: burnPanel
+                objectName: "burnPanel"
+                anchors.fill: parent
+                visible: backend.mode === "burn"
+
+                Item {
+                    id: burnDeviceRow
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Device")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        TextField {
+                            id: burnDeviceField
+                            objectName: "burnDevice"
+                            Layout.fillWidth: true
+                            text: backend.device
+                            placeholderText: "/dev/sr0"
+                            onTextChanged: backend.setDevice(text)
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "refreshBurnButton"
+                            text: qsTr("Refresh")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.refreshDevices()
+                        }
+                    }
+                }
+
+                Item {
+                    id: burnAlbumRow
+                    anchors.top: burnDeviceRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Album")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            id: albumsSelector
+                            objectName: "albumsSelector"
+                            Layout.fillWidth: true
+                            model: backend.albums
+                            onActivated: function(index) {
+                                if (index >= 0 && index < backend.albumDetails.length)
+                                    backend.setAlbumFolder(backend.albumDetails[index].path);
+                                else
+                                    backend.setAlbumFolder("");
+                            }
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "refreshAlbumsButton"
+                            text: qsTr("Refresh")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.refreshAlbums()
+                        }
+                    }
+                }
+
+                Item {
+                    id: burnActionRow
+                    anchors.top: burnAlbumRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            objectName: "albumInfo"
+                            Layout.fillWidth: true
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                            text: albumsSelector.currentIndex >= 0 && albumsSelector.currentIndex < backend.albumDetails.length
+                                  ? qsTr("%Ln tracks", "", backend.albumDetails[albumsSelector.currentIndex].trackCount)
+                                  : ""
+                        }
+                        Button {
+                            objectName: "burnButton"
+                            text: qsTr("Burn")
+                            highlighted: true
+                            enabled: backend.albumFolder !== "" && !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.startBurn()
+                        }
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: progressArea
+            objectName: "progressArea"
+            anchors.bottom: statusRow.top
+            anchors.bottomMargin: 10
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            height: 12
+            visible: win.busy
+
+            ProgressBar {
+                id: progressBar
+                objectName: "progressBar"
+                anchors.fill: parent
+                indeterminate: backend.status === "scanning"
+                value: backend.progress
+                Material.roundedScale: theme.radius
+            }
+        }
+
+        RowLayout {
+            id: statusRow
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottomMargin: 20
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            anchors.topMargin: 0
+            spacing: 12
+            height: 44
+
+            Label {
+                id: statusLabel
+                objectName: "status"
+                Layout.fillWidth: true
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: Text.AlignHCenter
+                text: backend.statusText
+                color: backend.status === "error" ? theme.colors.red : theme.colors.muted
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+            }
+            Button {
+                objectName: "cancelButton"
+                text: qsTr("Cancel")
+                visible: win.busy
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                onClicked: backend.cancelJob()
+            }
+        }
+
+        Popup {
+            id: help
+            objectName: "help"
+            Shortcut {
+                sequence: "Escape"
+                onActivated: help.close()
+            }
+            y: parent.height - height - 10
+            width: parent.width - 40
+            height: hintsRow.height + 16
+            z: 10
+            background: Rectangle {
+                color: theme.colors.selection
+                radius: theme.radius
+                border.color: theme.colors.muted
+                border.width: 1
+            }
+            RowLayout {
+                id: hintsRow
+                anchors.centerIn: parent
+                spacing: 18
+                readonly property var hints: [
+                    { keys: "Space", text: qsTr("Scan, rip or burn") },
+                    { keys: "?", text: qsTr("Show or hide the shortcuts") },
+                    { keys: "1", text: qsTr("Rip mode") },
+                    { keys: "2", text: qsTr("Burn mode") },
+                    { keys: "Q", text: qsTr("Quit") }
+                ]
+                Repeater {
+                    model: hintsRow.hints
+                    RowLayout {
+                        spacing: 6
+                        Label {
+                            text: modelData.keys
+                            color: theme.foreground
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        Label {
+                            text: modelData.text
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

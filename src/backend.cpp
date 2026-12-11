@@ -1,0 +1,614 @@
+#include "backend.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QPair>
+#include <QMap>
+#include <QUrl>
+#include <algorithm>
+#include <memory>
+
+namespace {
+
+const QStringList &audioSuffixes() {
+    static const QStringList suffixes{"flac", "mp3", "wav", "ogg", "m4a", "aac"};
+    return suffixes;
+}
+
+} // namespace
+
+Backend::~Backend() {
+    m_cancel = true;
+    if (m_process.state() != QProcess::NotRunning) {
+        m_process.kill();
+        m_process.waitForFinished(1000);
+    }
+}
+
+Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QString ffmpegCommand, QString burnCommand)
+    : QObject(parent),
+      m_musicFolder(musicFolder),
+      m_ripCommand(ripCommand),
+      m_ffmpegCommand(ffmpegCommand),
+      m_burnCommand(burnCommand) {
+    m_tmp.setAutoRemove(true);
+    m_process.setProcessChannelMode(QProcess::MergedChannels);
+    connect(&m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus) {
+        m_cancel = false;
+        const auto done = m_onDone;
+        m_onDone = nullptr;
+        if (done)
+            done(exitCode, QString::fromLocal8Bit(m_process.readAll()));
+    });
+    refreshDevicesValue();
+    if (m_device.isEmpty())
+        setStatus("error", tr("No CD drive found — connect one"));
+    else
+        setStatus("idle", tr("Ready"));
+}
+
+QStringList Backend::findDevices() const {
+    QStringList found;
+    for (int i = 0; i < 10; ++i) {
+        const QString device = QStringLiteral("/dev/sr%1").arg(i);
+        if (QFile::exists(device))
+            found << device;
+    }
+    if (QFile::exists(QStringLiteral("/dev/cdrom")))
+        found << QStringLiteral("/dev/cdrom");
+    return found;
+}
+
+void Backend::refreshDevicesValue() {
+    if (!m_device.isEmpty())
+        return;
+    const QStringList devices = findDevices();
+    if (!devices.isEmpty()) {
+        m_device = devices.first();
+        emit deviceChanged();
+    }
+}
+
+void Backend::setMode(QString mode) {
+    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+        return;
+    if (mode != "rip" && mode != "burn")
+        return;
+    if (m_mode == mode)
+        return;
+    m_mode = mode;
+    emit modeChanged();
+}
+
+void Backend::setMetadataState(const QString &state) {
+    if (m_metadataState == state) return;
+    m_metadataState = state;
+    emit metadataChanged();
+}
+
+void Backend::abortMetadata() {
+    if (m_metadataReply) {
+        m_metadataReply->abort();
+        m_metadataReply = nullptr;
+    }
+}
+
+void Backend::finishMetadata(const QString &state, const QString &statusText) {
+    setMetadataState(state);
+    if (!statusText.isEmpty()) {
+        m_statusText = statusText;
+        emit statusTextChanged();
+    }
+}
+
+void Backend::refreshDevices() { refreshDevicesValue(); }
+
+void Backend::setDevice(QString device) {
+    const QString value = device.trimmed();
+    if (m_device == value) return;
+    m_device = value;
+    emit deviceChanged();
+}
+
+void Backend::setAlbumName(QString name) {
+    if (m_albumName == name) return;
+    m_albumName = name;
+    emit albumNameChanged();
+}
+
+void Backend::setFormat(QString format) {
+    if (format != "flac" && format != "mp3") return;
+    if (m_format == format) return;
+    m_format = format;
+    emit formatChanged();
+}
+
+void Backend::setProgress(qreal value) {
+    const qreal clamped = std::clamp(value, 0.0, 1.0);
+    if (m_progress == clamped) return;
+    m_progress = clamped;
+    emit progressChanged();
+}
+
+void Backend::setStatus(QString status, QString text) {
+    m_status = status;
+    m_statusText = text;
+    emit statusChanged();
+    emit statusTextChanged();
+}
+
+void Backend::fail(QString message) {
+    m_onDone = nullptr;
+    setProgress(0.0);
+    if (m_process.state() != QProcess::NotRunning)
+        m_process.kill();
+    setStatus("error", message);
+}
+
+void Backend::runProcess(const QString &command, const QStringList &args,
+                         const std::function<void(int, const QString &)> &done) {
+    m_onDone = done;
+    m_process.start(command, args);
+}
+
+void Backend::scan() {
+    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+        return;
+    if (m_device.isEmpty()) {
+        setStatus("error", tr("No CD drive found — connect one"));
+        return;
+    }
+    m_tracks.clear();
+    emit tracksChanged();
+    m_ripped = 0;
+    emit rippedCountChanged();
+    setProgress(0.0);
+    abortMetadata();
+    m_artistName.clear();
+    m_trackTitles.clear();
+    m_metadataAlbum.clear();
+    m_metadataArtist.clear();
+    m_metadataTracks.clear();
+    m_totalSectors = 0;
+    setMetadataState("idle");
+    emit trackTitlesChanged();
+    setStatus("scanning", tr("Scanning the CD…"));
+    runProcess(m_ripCommand, {"-Q", "-d", m_device}, [this](int exitCode, const QString &output) {
+        QList<QVariant> tracks;
+        int totalSectors = 0;
+        static const QRegularExpression line(R"(^\s*(\d+)\.\s+(\d+)\s+\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]\s+(\d+))");
+        static const QRegularExpression totalLine(R"(^\s*TOTAL\s+(\d+)\s+\[)");
+        for (const QString &l : output.split('\n')) {
+            const auto totalMatch = totalLine.match(l);
+            if (totalMatch.hasMatch()) {
+                totalSectors = totalMatch.captured(1).toInt();
+                continue;
+            }
+            const auto match = line.match(l);
+            if (!match.hasMatch()) continue;
+            const double fraction = match.hasCaptured(5) ? match.captured(5).toDouble() / 100.0 : 0.0;
+            const double seconds = match.captured(3).toInt() * 60
+                                    + match.captured(4).toInt()
+                                    + fraction;
+            tracks << QVariantMap{{"number", match.captured(1).toInt()}, {"seconds", seconds}, {"offset", match.captured(6).toInt()}};
+        }
+        if (tracks.isEmpty()) {
+            const QString reason = output.trimmed().split('\n').value(0).trimmed().left(160);
+            fail(tr("Scan failed: %1").arg(reason.isEmpty() ? QStringLiteral("no audio tracks found") : reason));
+            return;
+        }
+        m_tracks = tracks;
+        m_totalSectors = totalSectors;
+        emit tracksChanged();
+        m_status = "scanned";
+        m_statusText = tr("%Ln tracks on the CD", "", m_tracks.size());
+        emit statusChanged();
+        emit statusTextChanged();
+    });
+}
+
+QString Backend::sanitizeName(const QString &name) {
+    return name.trimmed().replace(QRegularExpression("[/\\:?*<>|]"), QStringLiteral("-"));
+}
+
+QString Backend::albumFolderPath(const QString &musicFolder, const QString &artist, const QString &album) {
+    const QString albumSafe = sanitizeName(album);
+    const QString part = artist.trimmed().isEmpty()
+        ? albumSafe
+        : QStringLiteral("%1/%2").arg(sanitizeName(artist), albumSafe);
+    return musicFolder.isEmpty() ? QStringLiteral("%1").arg(part) : musicFolder + QLatin1Char('/') + part;
+}
+
+QString Backend::trackFileName(int trackIndex, const QString &title, const QString &format) {
+    const QString trackId = QString::number(trackIndex + 1).rightJustified(2, QChar('0'));
+    const QString ext = format == "mp3" ? "mp3" : "flac";
+    const QString t = title.trimmed();
+    if (t.isEmpty())
+        return QStringLiteral("track-%1.%2").arg(trackId, ext);
+    return QStringLiteral("track-%1 - %2.%3").arg(trackId, sanitizeName(t), ext);
+}
+
+QString Backend::tocString() const {
+    if (m_tracks.isEmpty()) return QString();
+    QString toc = QStringLiteral("1+%1").arg(m_tracks.size());
+    if (m_totalSectors > 0)
+        toc += QLatin1Char('+') + QString::number(m_totalSectors);
+    else
+        toc += QLatin1Char('+') + QStringLiteral("0");
+    for (const auto &map : m_tracks)
+        toc += QLatin1Char('+') + QString::number(map.toMap().value("offset").toInt());
+    return toc;
+}
+
+void Backend::startRip() {
+    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+        return;
+    if (m_tracks.isEmpty()) {
+        fail(tr("Scan the CD first"));
+        return;
+    }
+    if (m_albumName.trimmed().isEmpty()) {
+        fail(tr("Album name is required"));
+        return;
+    }
+    if (m_device.isEmpty()) {
+        fail(tr("No CD drive found — connect one"));
+        return;
+    }
+
+    const QString safe = sanitizeName(m_albumName);
+    const QString folder = albumFolderPath(m_musicFolder, m_artistName, m_albumName);
+    if (QDir(folder).exists() && !QDir(folder).isEmpty()) {
+        fail(tr("Music/%1 already exists — choose another album name").arg(albumFolderPath("", m_artistName, m_albumName)));
+        return;
+    }
+
+    m_lastFolder = folder;
+    emit lastFolderChanged();
+    (void)QDir().mkpath(folder);
+
+    if (!m_tmp.isValid()) {
+        fail(tr("Could not create a temp folder"));
+        return;
+    }
+
+    m_ripped = 0;
+    emit rippedCountChanged();
+    setProgress(0.0);
+    startRipTrack(0);
+}
+
+void Backend::startRipTrack(int index) {
+    setStatus("ripping", tr("Track %1 of %2 — Ripping…").arg(index + 1).arg(m_tracks.size()));
+    setProgress(qreal(m_ripped) / qreal(m_tracks.size()));
+    const QString out = m_tmp.path() + QLatin1Char('/') +
+                        QStringLiteral("track-%1.wav").arg(index + 1);
+    runProcess(m_ripCommand, {"-q", "-d", m_device, QString::number(index + 1), out},
+               [this, index, out](int exitCode, const QString &output) {
+                   if (m_cancel) return;
+                   (void)output;
+                   if (exitCode != 0 || !QFile::exists(out)) {
+                       fail(tr("Rip failed: track %1 aborted").arg(index + 1));
+                       return;
+                   }
+                   convertTrack(index, out);
+               });
+}
+
+void Backend::convertTrack(int index, const QString &in) {
+    const QString suffix = m_format == "mp3" ? "mp3" : "flac";
+    const QString trackId = QString::number(index + 1).rightJustified(2, QChar('0'));
+    const QString title = index < m_trackTitles.size() ? m_trackTitles.at(index) : QString();
+    const QString out = m_tmp.path() + QLatin1Char('/') +
+                        trackFileName(index, title, m_format);
+    QStringList args{"-nostdin", "-hide_banner", "-loglevel", "error", "-i", in};
+    if (m_format == "mp3")
+        args << "-c:a" << "libmp3lame" << "-q:a" << "2";
+    else
+        args << "-c:a" << "flac";
+    args << out;
+    runProcess(m_ffmpegCommand, args, [this, index, out, title](int exitCode, const QString &output) {
+        if (m_cancel) return;
+        (void)output;
+        if (exitCode != 0 || !QFile::exists(out)) {
+            fail(tr("Rip failed: could not encode track %1").arg(index + 1));
+            return;
+        }
+        const QString folder = m_lastFolder + QLatin1Char('/') + trackFileName(index, title, m_format);
+        if (!QFile::copy(out, folder)) {
+            fail(tr("Rip failed: could not save track %1").arg(index + 1));
+            return;
+        }
+        m_ripped++;
+        emit rippedCountChanged();
+        setProgress(qreal(m_ripped) / qreal(m_tracks.size()));
+        if (index + 1 < m_tracks.size())
+            startRipTrack(index + 1);
+        else
+            finishRip();
+    });
+}
+
+void Backend::finishRip() {
+    setProgress(1.0);
+    setStatus("done", tr("Saved in %1").arg(m_lastFolder));
+}
+
+QStringList Backend::audioTracks(const QString &folder) {
+    QStringList files;
+    const QDir dir(folder);
+    QStringList filters;
+    for (const auto &suffix : audioSuffixes())
+        filters << QStringLiteral("*.") + suffix;
+    for (const auto &entry : dir.entryList(filters, QDir::Files | QDir::NoDotAndDotDot, QDir::Name))
+        files << dir.absoluteFilePath(entry);
+    files.sort();
+    return files;
+}
+
+void Backend::refreshAlbums() {
+    QStringList names;
+    QList<QVariant> details;
+    const QDir music(m_musicFolder);
+    for (const auto &entry : music.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        const QString fullPath = music.absoluteFilePath(entry);
+        const auto files = audioTracks(fullPath);
+        if (files.isEmpty()) continue;
+        names << QString::fromUtf8(entry.toUtf8());
+        details << QVariantMap{
+            {"name", QString::fromUtf8(entry.toUtf8())},
+            {"path", fullPath},
+            {"trackCount", files.size()},
+        };
+    }
+
+    // Sort by name, keeping details aligned with names.
+    QList<QPair<QString, QVariant>> entries;
+    for (int i = 0; i < names.size(); ++i)
+        entries << qMakePair(names[i], details[i]);
+    QStringList sortedNames;
+    QList<QVariant> sortedDetails;
+    std::sort(entries.begin(), entries.end(), [](const QPair<QString, QVariant> &a, const QPair<QString, QVariant> &b) {
+        return a.first < b.first;
+    });
+    for (const auto &pair : entries) {
+        sortedNames << pair.first;
+        sortedDetails << pair.second;
+    }
+
+    m_albums = sortedNames;
+    m_albumDetails = sortedDetails;
+    if (!m_albumFolder.isEmpty() && !QDir(m_albumFolder).exists()) {
+        m_albumFolder.clear();
+        emit albumFolderChanged();
+    }
+    emit albumsChanged();
+}
+
+void Backend::setAlbumFolder(QString path) {
+    if (path.isEmpty()) {
+        if (!m_albumFolder.isEmpty()) {
+            m_albumFolder.clear();
+            emit albumFolderChanged();
+        }
+        return;
+    }
+    const QString folder = QDir::cleanPath(path);
+    if (m_albumFolder == folder) return;
+    m_albumFolder = folder;
+    emit albumFolderChanged();
+}
+
+void Backend::startBurn() {
+    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+        return;
+    if (m_albumFolder.isEmpty()) {
+        fail(tr("No album selected"));
+        return;
+    }
+    m_burnFiles = audioTracks(m_albumFolder);
+    if (m_burnFiles.isEmpty()) {
+        fail(tr("No audio tracks found in the album"));
+        return;
+    }
+    if (m_device.isEmpty() || !QFile::exists(m_device)) {
+        fail(tr("No CD drive found — connect one"));
+        return;
+    }
+
+    if (!m_tmp.isValid()) {
+        fail(tr("Could not create a temp folder"));
+        return;
+    }
+
+    m_outputFiles.clear();
+    m_burnTotal = m_burnFiles.size() + 1;   // N conversions + the write step
+    setProgress(0.0);
+    startBurnStep(0);
+}
+
+void Backend::startBurnStep(int index) {
+    setStatus("burning", tr("Converting track %1 of %2…").arg(index + 1).arg(m_burnFiles.size()));
+    setProgress(qreal(m_outputFiles.size()) / qreal(m_burnTotal));
+    const QString file = m_burnFiles.at(index);
+    const QString trackId = QString::number(index + 1).rightJustified(2, QChar('0'));
+    const QString out = m_tmp.path() + QLatin1Char('/') +
+                        QStringLiteral("track-%1.wav").arg(trackId);
+    runProcess(m_ffmpegCommand,
+               {"-nostdin", "-hide_banner", "-loglevel", "error", "-i", file,
+                "-c:a", "pcm_s16le", "-ac", "2", "-ar", "44100", "-f", "wav", out},
+               [this, index, out](int exitCode, const QString &output) {
+                   if (m_cancel) return;
+                   (void)output;
+                   if (exitCode != 0 || !QFile::exists(out)) {
+                       fail(tr("Burn failed: could not convert track %1").arg(index + 1));
+                       return;
+                   }
+                   m_outputFiles << out;
+                   if (index + 1 < m_burnFiles.size())
+                       startBurnStep(index + 1);
+                   else
+                       burnMusic();
+               });
+}
+
+void Backend::burnMusic() {
+    setStatus("burning", tr("Writing the CD…"));
+    setProgress(qreal(m_burnFiles.size()) / qreal(m_burnTotal));
+    QStringList args{"-dao", "-audio", "-eject", QStringLiteral("dev=") + m_device};
+    args << m_outputFiles;
+    runProcess(m_burnCommand, args, [this](int exitCode, const QString &output) {
+        if (m_cancel) return;
+        (void)output;
+        if (exitCode != 0) {
+            fail(tr("Burn failed — the CD did not write"));
+            return;
+        }
+        finishBurn();
+    });
+}
+
+void Backend::finishBurn() {
+    setProgress(1.0);
+    setStatus("done", tr("Album burned"));
+}
+
+void Backend::cancelJob() {
+    if (m_status != "scanning" && m_status != "ripping" && m_status != "burning")
+        return;
+    m_cancel = true;
+    m_onDone = nullptr;
+    if (m_process.state() != QProcess::NotRunning)
+        m_process.kill();
+    setProgress(0.0);
+    setStatus("idle", tr("Cancelled"));
+}
+
+// --- Metadata lookup (MusicBrainz discid) ---
+
+void Backend::detectMetadata() {
+    if (m_tracks.isEmpty()) return;
+    if (m_metadataState == "searching") return;
+    const QString toc = tocString();
+    if (toc.isEmpty()) return;
+
+    setMetadataState("searching");
+    m_statusText = tr("Looking up MusicBrainz…");
+    emit statusTextChanged();
+
+    const QUrl url(QStringLiteral("https://musicbrainz.org/ws/2/discid/-?toc=%1&inc=artist-credits+recordings&fmt=json").arg(toc));
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("User-Agent", QByteArray("MusicRip/1.0"));
+    request.setTransferTimeout(20000);
+
+    m_metadataReply = m_network.get(request);
+    connect(m_metadataReply, &QNetworkReply::finished, this, [this]() {
+        auto *reply = m_metadataReply;
+        m_metadataReply = nullptr;
+        if (reply->error() != QNetworkReply::NoError) {
+            finishMetadata("none", tr("Lookup failed — check connection"));
+            reply->deleteLater();
+            return;
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        reply->deleteLater();
+        const auto releases = doc.object().value("releases").toArray();
+        if (releases.isEmpty()) {
+            finishMetadata("none", tr("No match found — enter the album name manually"));
+            return;
+        }
+        const auto release = releases.first().toObject();
+        QString artist;
+        const auto credits = release.value("artist-credit").toArray();
+        if (!credits.isEmpty()) artist = credits.first().toObject().value("name").toString().trimmed();
+        const QString album = release.value("title").toString().trimmed();
+
+        // A compilations' own artist is a catch-all ("Various Artists"); the
+        // track artists carry the natural folder name, so fall back to the
+        // artist of the most tracks when the release itself is anonymous.
+        QMap<QString, int> trackArtists;
+        const auto trackArray0 = release.value("media").toArray();
+        for (const auto &medRaw : trackArray0) {
+            const auto med = medRaw.toObject();
+            if (med.value("format").toString() != QStringLiteral("CD")) continue;
+            if (med.value("track-count").toInt() != m_tracks.size()) continue;
+            for (const auto &trkRaw : med.value("tracks").toArray()) {
+                const auto trk = trkRaw.toObject();
+                const auto trCredits = trk.value("artist-credit").toArray();
+                if (!trCredits.isEmpty()) {
+                    const auto name = trCredits.first().toObject().value("name").toString().trimmed();
+                    if (!name.isEmpty()) trackArtists[name] += 1;
+                }
+            }
+            break;
+        }
+        if (artist.isEmpty() || artist == QStringLiteral("Various Artists") || artist.compare(QStringLiteral("various artists"), Qt::CaseInsensitive) == 0) {
+            QString best;
+            int bestCount = -1;
+            for (auto it = trackArtists.constBegin(); it != trackArtists.constEnd(); ++it) {
+                if (it.value() > bestCount) { best = it.key(); bestCount = it.value(); }
+            }
+            if (bestCount > 0) artist = best;
+        }
+
+        QStringList titles;
+        const auto media = release.value("media").toArray();
+        QJsonObject cdMedia;
+        for (const auto &m : media) {
+            const auto med = m.toObject();
+            if (med.value("format").toString() == QStringLiteral("CD")
+                && med.value("track-count").toInt() == m_tracks.size()) {
+                cdMedia = med;
+                break;
+            }
+        }
+        if (cdMedia.isEmpty() && !media.isEmpty()) cdMedia = media.first().toObject();
+        const auto trackArray = cdMedia.value("tracks").toArray();
+        for (int i = 0; i < m_tracks.size(); ++i) {
+            QString title;
+            if (i < trackArray.size())
+                title = trackArray.at(i).toObject().value("title").toString().trimmed();
+            titles << title;
+        }
+
+        m_metadataArtist = artist;
+        m_metadataAlbum = album;
+        m_metadataTracks = titles;
+        setMetadataState("found");
+        m_statusText = tr("Metadata found — confirm below");
+        emit statusTextChanged();
+    });
+}
+
+void Backend::useMetadata() {
+    if (m_metadataState != "found") return;
+    useMetadata(m_metadataArtist, m_metadataTracks);
+}
+
+void Backend::useMetadata(QString artist, QStringList titles) {
+    const QString safeArtist = sanitizeName(artist);
+    m_artistName = safeArtist;
+    m_trackTitles = titles;
+    emit trackTitlesChanged();
+    m_statusText = tr("Metadata applied — review and press Rip");
+    emit statusTextChanged();
+    if (!m_metadataAlbum.isEmpty() && m_metadataState == "found")
+        setAlbumName(m_metadataAlbum);
+    setMetadataState("applied");
+}
+
+void Backend::skipMetadata() {
+    if (m_metadataState != "found") return;
+    abortMetadata();
+    setMetadataState("dismissed");
+    m_statusText = tr("Metadata skipped");
+    emit statusTextChanged();
+}
