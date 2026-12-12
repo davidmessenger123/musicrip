@@ -23,6 +23,30 @@ const QStringList &audioSuffixes() {
     return suffixes;
 }
 
+// Natural comparison: digit runs compare as numbers, everything else
+// lexicographically, so track-2 sorts before track-10. A run may have
+// leading zeros ("01" counts as 1), so strip them before comparing.
+bool naturalLess(const QString &a, const QString &b) {
+    int i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i].isDigit() && b[j].isDigit()) {
+            const int ai = i, bi = j;
+            while (i < a.size() && a[i].isDigit()) ++i;
+            while (j < b.size() && b[j].isDigit()) ++j;
+            QString sa = a.mid(ai, i - ai), sb = b.mid(bi, j - bi);
+            while (sa.size() > 1 && sa.at(0) == QLatin1Char('0')) sa = sa.mid(1);
+            while (sb.size() > 1 && sb.at(0) == QLatin1Char('0')) sb = sb.mid(1);
+            if (sa.size() != sb.size()) return sa.size() < sb.size();
+            if (sa != sb) return sa < sb;
+        } else {
+            if (a.at(i) != b.at(j)) return a.at(i) < b.at(j);
+            ++i;
+            ++j;
+        }
+    }
+    return i < j;
+}
+
 } // namespace
 
 Backend::~Backend() {
@@ -476,7 +500,7 @@ QStringList Backend::audioTracks(const QString &folder) {
         filters << QStringLiteral("*.") + suffix;
     for (const auto &entry : dir.entryList(filters, QDir::Files | QDir::NoDotAndDotDot, QDir::Name))
         files << dir.absoluteFilePath(entry);
-    files.sort();
+    std::sort(files.begin(), files.end(), naturalLess);
     return files;
 }
 

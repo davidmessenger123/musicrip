@@ -840,6 +840,21 @@ private slots:
         QCOMPARE(backend.burnOrder().size(), 3);
     }
 
+    void tracksSortNaturallyWhenUnpadded() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        for (int n = 1; n <= 16; ++n)
+            write(album + "/track-" + QString::number(n) + ".flac", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+        const QStringList order = backend.burnOrder();
+        QCOMPARE(order.size(), 16);
+        for (int n = 1; n <= 16; ++n)
+            QCOMPARE(order.at(n - 1), album + "/track-" + QString::number(n) + ".flac");
+    }
+
     void burnOrderIsBurnedInTheChosenOrder() {
         QTemporaryDir dir;
         const QString device = dir.path() + "/fake-device";
