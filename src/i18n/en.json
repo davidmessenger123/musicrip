@@ -39,6 +39,7 @@
     "other": "%Ln tracks"
   },
   "No CD drive found — connect one": "No CD drive found — connect one",
+  "CD drive %1 not found — connect one or choose another device": "CD drive %1 not found — connect one or choose another device",
   "Ready": "Ready",
   "Rip mode": "Rip mode",
   "Burn mode": "Burn mode",

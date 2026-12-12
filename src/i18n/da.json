@@ -39,6 +39,7 @@
     "other": "%Ln spor"
   },
   "No CD drive found — connect one": "Intet CD-drev fundet — tilslut det",
+  "CD drive %1 not found — connect one or choose another device": "CD-drev %1 ikke fundet — tilslut det eller vælg et andet",
   "Ready": "Klar",
   "Rip mode": "Rip-tilstand",
   "Burn mode": "Brænd-tilstand",

@@ -675,7 +675,8 @@ private slots:
         backend.setAlbumFolder(album);
         backend.startBurn();
         QCOMPARE(backend.status(), QString("error"));
-        QVERIFY(backend.statusText().contains(QStringLiteral("No CD drive")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("missing-drive")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("not found")));
     }
 
     void burnReportsAlbumDurationAndFit() {
@@ -761,6 +762,61 @@ private slots:
         QCOMPARE(backend.burnSpeed(), QString("16x"));
         backend.setBurnSpeed(QStringLiteral("auto"));
         QCOMPARE(backend.burnSpeed(), QString("auto"));
+    }
+
+    void burnFailureSurfacesTheRealReasonWhenTheFirstLineIsOnlyTheHeader() {
+        // wodim prints "scsidev: '/dev/sr0'" as its first line and the actual
+        // reason on a "wodim:" line. The failure message must surface the
+        // real reason, not the inert header line.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"scsidev: '/dev/sr0'\"\n"
+            "echo \"devname: '/dev/sr0'\"\n"
+            "echo \"Warning: Open by 'devname' is unintentional and not supported.\"\n"
+            "echo \"wodim: No such file or directory. Cannot open '/dev/sr0'.\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot open '/dev/sr0'")));
+        QVERIFY(!backend.statusText().contains(QStringLiteral("scsidev")));
+    }
+
+    void burnFailureSurfacesTheRealReasonWhenItOnlyPrintsAHeaderAndNothingElse() {
+        // If wodim prints no "wodim:" line at all, fall back to the first
+        // non-empty line rather than claiming nothing was reported.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"scsidev: '/dev/sr0'\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("scsidev")));
     }
 
     void burnFailureSurfacesTheToolOutput() {

@@ -47,6 +47,23 @@ bool naturalLess(const QString &a, const QString &b) {
     return i < j;
 }
 
+
+// wodim prints its real reason on a line beginning with its tool name —
+// e.g. "wodim: No such file or directory. Cannot open '/dev/sr0'." —
+// while the first line is only the SCSI device name. Pick the line that
+// says why the burn failed, not the header line.
+QString wodimReason(const QString &output) {
+    for (const QString &line : output.trimmed().split('\n')) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QStringLiteral("wodim:"))) {
+            const QString reason = trimmed.mid(QStringLiteral("wodim:").length()).trimmed();
+            if (!reason.isEmpty())
+                return reason.left(160);
+        }
+    }
+    return QString();
+}
+
 } // namespace
 
 Backend::~Backend() {
@@ -710,8 +727,12 @@ void Backend::startBurn() {
         m_burnFiles = natural;
         emit burnOrderChanged();
     }
-    if (m_device.isEmpty() || !QFile::exists(m_device)) {
+    if (m_device.isEmpty()) {
         fail(tr("No CD drive found — connect one"));
+        return;
+    }
+    if (!QFile::exists(m_device)) {
+        fail(tr("CD drive %1 not found — connect one or choose another device").arg(m_device));
         return;
     }
 
@@ -763,10 +784,14 @@ void Backend::burnMusic() {
     runProcess(m_burnCommand, args, [this](int exitCode, const QString &output) {
         if (m_cancel) return;
         if (exitCode != 0) {
-            const QString reason = output.trimmed().split('\n').value(0).trimmed().left(160);
-            fail(reason.isEmpty()
+            // Prefer the line wodim itself reports as the reason; if that is
+            // missing, fall back to the first non-empty line.
+            const QString reason = wodimReason(output);
+            const QString fallback = output.trimmed().split('\n').value(0).trimmed().left(160);
+            const QString reasonText = reason.isEmpty() ? fallback : reason;
+            fail(reasonText.isEmpty()
                  ? tr("Burn failed — the CD did not write")
-                 : tr("Burn failed: %1").arg(reason));
+                 : tr("Burn failed: %1").arg(reasonText));
             return;
         }
         finishBurn();
