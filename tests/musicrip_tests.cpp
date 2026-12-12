@@ -677,6 +677,126 @@ private slots:
         QVERIFY(backend.statusText().contains(QStringLiteral("No CD drive")));
     }
 
+    void burnReportsAlbumDurationAndFit() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        write(album + "/track-02.mp3", "x");
+        const QString ffprobe = writeFake(dir.path(), "ffprobe", "printf 'duration=250.5\\n'\nexit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", ffprobe);
+        backend.setAlbumFolder(album);
+        QTRY_COMPARE(backend.albumDuration(), 501.0);
+        QCOMPARE(backend.albumFit(), QString("fits"));
+    }
+
+    void burnReportsTooBigWhenOverCapacity() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        write(album + "/track-02.mp3", "x");
+        const QString ffprobe = writeFake(dir.path(), "ffprobe", "printf 'duration=3000.0\\n'\nexit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", ffprobe);
+        backend.setAlbumFolder(album);
+        QTRY_COMPARE(backend.albumDuration(), 6000.0);
+        QCOMPARE(backend.albumFit(), QString("tooBig"));
+    }
+
+    void burnReportsUnknownWhenProbeFails() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString ffprobe = writeFake(dir.path(), "ffprobe", "exit 1\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", ffprobe);
+        backend.setAlbumFolder(album);
+        QTRY_COMPARE(backend.albumDuration(), -1.0);
+        QCOMPARE(backend.albumFit(), QString("unknown"));
+    }
+
+    void burnSpeedPassesSpeedToTheBurnCommand() {
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"$*\" > \"" + dir.path() + "/burned.txt\"; exit 0\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"; echo \"converted\" > \"$out\"; exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.refreshAlbums();
+        backend.setBurnSpeed(QStringLiteral("8x"));
+        QCOMPARE(backend.burnSpeed(), QString("8x"));
+
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QFile burnedFile(dir.path() + "/burned.txt");
+        QVERIFY(burnedFile.open(QIODevice::ReadOnly));
+        const QByteArray burned = burnedFile.readAll();
+        QVERIFY(burned.contains(QByteArray("speed=8")));
+        QVERIFY(burned.contains(QByteArray("track-01")));
+    }
+
+    void burnSpeedDefaultsToAutoAndRejectsUnknown() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.burnSpeed(), QString("auto"));
+        backend.setBurnSpeed(QStringLiteral("42x"));
+        QCOMPARE(backend.burnSpeed(), QString("auto"));
+        backend.setBurnSpeed(QStringLiteral(""));
+        QCOMPARE(backend.burnSpeed(), QString("auto"));
+        backend.setBurnSpeed(QStringLiteral("16x"));
+        QCOMPARE(backend.burnSpeed(), QString("16x"));
+        backend.setBurnSpeed(QStringLiteral("16x"));
+        QCOMPARE(backend.burnSpeed(), QString("16x"));
+        backend.setBurnSpeed(QStringLiteral("auto"));
+        QCOMPARE(backend.burnSpeed(), QString("auto"));
+    }
+
+    void updateVersionComparison() {
+        QVERIFY(Backend::isNewerVersion(QStringLiteral("0.2.0"), QStringLiteral("0.1.0")));
+        QVERIFY(Backend::isNewerVersion(QStringLiteral("v0.2.0"), QStringLiteral("0.1.0")));
+        QVERIFY(Backend::isNewerVersion(QStringLiteral("0.1.1"), QStringLiteral("0.1.0")));
+        QVERIFY(Backend::isNewerVersion(QStringLiteral("0.2.0"), QStringLiteral("0.1.9")));
+        QVERIFY(!Backend::isNewerVersion(QStringLiteral("0.1.0"), QStringLiteral("0.1.0")));
+        QVERIFY(!Backend::isNewerVersion(QStringLiteral("v0.1.0"), QStringLiteral("0.1.0")));
+        QVERIFY(!Backend::isNewerVersion(QStringLiteral("0.1.0"), QStringLiteral("0.2.0")));
+        QVERIFY(!Backend::isNewerVersion(QStringLiteral("garbage"), QStringLiteral("0.1.0")));
+        QVERIFY(!Backend::isNewerVersion(QStringLiteral("0.2.0"), QString()));
+    }
+
+    void parsesLatestReleaseJson() {
+        QString tag, url;
+        QVERIFY(Backend::latestReleaseInfo(
+            QStringLiteral("{\"tag_name\": \"v0.2.0\", \"html_url\": \"https://example.com/rel\"}"),
+            QStringLiteral("davidmessenger123/musicrip"), tag, url));
+        QCOMPARE(tag, QString("v0.2.0"));
+        QCOMPARE(url, QString("https://example.com/rel"));
+
+        // No html_url: the repo's releases page is the fallback.
+        QVERIFY(Backend::latestReleaseInfo(
+            QStringLiteral("{\"tag_name\": \"v0.2.0\"}"),
+            QStringLiteral("davidmessenger123/musicrip"), tag, url));
+        QCOMPARE(tag, QString("v0.2.0"));
+        QCOMPARE(url, QString("https://github.com/davidmessenger123/musicrip/releases/latest"));
+
+        // No tag: nothing to act on.
+        QVERIFY(!Backend::latestReleaseInfo(
+            QStringLiteral("{\"html_url\": \"https://example.com/rel\"}"),
+            QStringLiteral("davidmessenger123/musicrip"), tag, url));
+        QVERIFY(!Backend::latestReleaseInfo(
+            QStringLiteral("not json"), QStringLiteral("davidmessenger123/musicrip"), tag, url));
+    }
+
     void ripRequiresAScan() {
         QTemporaryDir dir;
         Backend backend(nullptr, dir.path(), "cdparanoia", "ffmpeg", "wodim");

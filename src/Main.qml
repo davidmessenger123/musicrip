@@ -403,8 +403,43 @@ ApplicationWindow {
                 }
 
                 Item {
-                    id: burnActionRow
+                    id: burnSpeedRow
                     anchors.top: burnAlbumRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: 48
+                    property var speedLabels: [qsTr("Auto"), "4x", "8x", "16x", "32x"]
+                    property var speedValues: ["auto", "4x", "8x", "16x", "32x"]
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Speed")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            id: burnSpeedSelector
+                            objectName: "burnSpeed"
+                            Layout.fillWidth: true
+                            model: burnSpeedRow.speedLabels
+                            currentIndex: burnSpeedRow.speedValues.indexOf(backend.burnSpeed)
+                            enabled: !win.busy
+                            onActivated: function(index) {
+                                if (index >= 0 && index < burnSpeedRow.speedValues.length)
+                                    backend.setBurnSpeed(burnSpeedRow.speedValues[index]);
+                            }
+                            Material.roundedScale: theme.radius
+                        }
+                    }
+                }
+
+                Item {
+                    id: burnActionRow
+                    anchors.top: burnSpeedRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.topMargin: 14
@@ -414,12 +449,27 @@ ApplicationWindow {
                         spacing: 10
                         Label {
                             objectName: "albumInfo"
-                            Layout.fillWidth: true
+                            Layout.preferredWidth: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
                             font.pixelSize: 13
                             text: albumsSelector.currentIndex >= 0 && albumsSelector.currentIndex < backend.albumDetails.length
                                   ? qsTr("%Ln tracks", "", backend.albumDetails[albumsSelector.currentIndex].trackCount)
+                                  : ""
+                        }
+                        Label {
+                            objectName: "albumFit"
+                            Layout.fillWidth: true
+                            verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: 13
+                            color: (albumsSelector.currentIndex >= 0 && albumsSelector.currentIndex < backend.albumDetails.length && backend.albumFolder !== "")
+                                   ? backend.albumDuration < 0 ? theme.colors.muted
+                                   : backend.albumFit === "fits" ? theme.colors.green
+                                   : theme.colors.red
+                                   : theme.colors.muted
+                            text: (albumsSelector.currentIndex >= 0 && albumsSelector.currentIndex < backend.albumDetails.length && backend.albumFolder !== "")
+                                  ? backend.albumDuration < 0 ? qsTr("Checking the disk…")
+                                  : win.formatTime(backend.albumDuration) + " — " + (backend.albumFit === "fits" ? qsTr("fits on a CD") : qsTr("too big for one CD"))
                                   : ""
                         }
                         Button {
@@ -479,6 +529,14 @@ ApplicationWindow {
                 color: backend.status === "error" ? theme.colors.red : theme.colors.muted
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
+            }
+            Button {
+                objectName: "updateButton"
+                text: qsTr("Update to %1", backend.updateVersion)
+                visible: backend.updateState === "available"
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                onClicked: backend.openUpdateUrl()
             }
             Button {
                 objectName: "cancelButton"

@@ -52,5 +52,11 @@
   "Metadata found — confirm below": "Metadata fundet — bekræft nedenfor",
   "Metadata applied — review and press Rip": "Metadata anvendt — gennemse og tryk Rip",
   "Metadata skipped": "Metadata sprunget over",
-  "Lookup failed — check connection": "Opslag fejlede — tjek forbindelsen"
+  "Lookup failed — check connection": "Opslag fejlede — tjek forbindelsen",
+  "Update to %1": "Opdatér til %1",
+  "Auto": "Auto",
+  "Speed": "Hastighed",
+  "Checking the disk…": "Tjekker disken…",
+  "fits on a CD": "Passer på en CD",
+  "too big for one CD": "For stor til en CD"
 }

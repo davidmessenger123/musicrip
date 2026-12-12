@@ -82,6 +82,41 @@ bin/build
 cmake --install build --prefix ~/.local
 ```
 
+### Updates and releases
+
+MusicRip does not self-update — there is no in-app installer. Once per launch it asks the
+GitHub releases API of its repository for the latest release and compares it against the
+version it was built with. If the latest release is newer, an **Update to `<tag>`** button
+appears in the status row; clicking it opens the release page in your browser.
+
+The check is quiet: no button and no dialog when the latest release is not newer than the
+built version, and it fails silently when the network or GitHub is unreachable. To pick up an update,
+install it the usual way (see [Update](#update) above), then relaunch.
+
+### Manual update (installs without the update check)
+
+The automatic check only exists in builds from the current source onward — a copy installed
+earlier (e.g. your other machine) has no **Update** button and no way to learn that a newer
+version exists. To update such a machine by hand, use the same install steps as whenever
+you install:
+
+```sh
+cd ~/Work/musicrip            # the clone you installed from (clone it first if missing)
+git pull
+bin/build
+cmake --install build --prefix ~/.local
+```
+
+That replaces the installed binary, `.desktop` entry, icon and license in place:
+
+- `~/.local/bin/musicrip`
+- `~/.local/share/applications/musicrip.desktop`
+- `~/.local/share/icons/hicolor/scalable/apps/musicrip.svg`
+- `~/.local/share/licenses/musicrip/LICENSE`
+
+No other files are touched, and the launcher picks up the new version on the next launch —
+from then on, that machine also runs the automatic update check.
+
 ### Uninstall
 
 ```sh

@@ -12,6 +12,7 @@
 #include <QPair>
 #include <QMap>
 #include <QUrl>
+#include <QDesktopServices>
 #include <algorithm>
 #include <memory>
 
@@ -30,14 +31,25 @@ Backend::~Backend() {
         m_process.kill();
         m_process.waitForFinished(1000);
     }
+    if (m_albumProbe.state() != QProcess::NotRunning) {
+        m_albumProbe.kill();
+        m_albumProbe.waitForFinished(4000);
+    }
+    if (m_updateReply) {
+        m_updateReply->abort();
+        m_updateReply = nullptr;
+    }
 }
 
-Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QString ffmpegCommand, QString burnCommand)
+Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QString ffmpegCommand, QString burnCommand, QString ffprobeCommand, QString currentVersion, QString updateRepo)
     : QObject(parent),
       m_musicFolder(musicFolder),
       m_ripCommand(ripCommand),
       m_ffmpegCommand(ffmpegCommand),
-      m_burnCommand(burnCommand) {
+      m_burnCommand(burnCommand),
+      m_ffprobeCommand(ffprobeCommand),
+      m_currentVersion(currentVersion),
+      m_updateRepo(updateRepo) {
     m_tmp.setAutoRemove(true);
     m_process.setProcessChannelMode(QProcess::MergedChannels);
     connect(&m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus) {
@@ -52,6 +64,112 @@ Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QStri
         setStatus("error", tr("No CD drive found — connect one"));
     else
         setStatus("idle", tr("Ready"));
+}
+
+// --- Update check (GitHub releases) ---
+
+void Backend::setUpdateState(const QString &state) {
+    if (m_updateState == state)
+        return;
+    m_updateState = state;
+    emit updateStateChanged();
+}
+
+static bool parseSemver(const QString &v, int components[3]) {
+    QString value = v.trimmed();
+    if (value.startsWith(QLatin1Char('v')) || value.startsWith(QLatin1Char('V')))
+        value.remove(0, 1);
+    if (value.contains(QLatin1Char('-')))                       // a prerelease tag: compare the x.y.z part
+        value = value.left(value.indexOf(QLatin1Char('-')));
+    const auto parts = value.split(QLatin1Char('.'));
+    for (int i = 0; i < 3; ++i) {
+        if (i >= parts.size()) {
+            components[i] = 0;
+            continue;
+        }
+        bool ok = false;
+        components[i] = parts[i].trimmed().toInt(&ok);
+        if (!ok)
+            return false;
+    }
+    if (parts.size() == 0)
+        return false;
+    return true;
+}
+
+bool Backend::isNewerVersion(const QString &latest, const QString &current) {
+    if (latest.trimmed().isEmpty() || current.trimmed().isEmpty())
+        return false;
+    int latestParts[3] = {0, 0, 0};
+    int currentParts[3] = {0, 0, 0};
+    if (!parseSemver(latest, latestParts) || !parseSemver(current, currentParts))
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        if (latestParts[i] > currentParts[i]) return true;
+        if (latestParts[i] < currentParts[i]) return false;
+    }
+    return false;
+}
+
+bool Backend::latestReleaseInfo(const QString &json, const QString &repo, QString &tag, QString &url) {
+    const auto doc = QJsonDocument::fromJson(json.toUtf8());
+    if (!doc.isObject())
+        return false;
+    const auto obj = doc.object();
+    const QString tagName = obj.value("tag_name").toString().trimmed();
+    if (tagName.isEmpty())
+        return false;
+    tag = tagName;
+    url = obj.value("html_url").toString().trimmed();
+    if (url.isEmpty() && !repo.isEmpty())
+        url = QStringLiteral("https://github.com/%1/releases/latest").arg(repo);
+    if (url.isEmpty())
+        return false;
+    return true;
+}
+
+void Backend::checkUpdate() {
+    if (m_updateState == "checking")
+        return;
+    if (m_updateReply) {
+        m_updateReply->abort();
+        m_updateReply = nullptr;
+    }
+    setUpdateState("checking");
+
+    QNetworkRequest request(QUrl(QStringLiteral("https://api.github.com/repos/%1/releases/latest").arg(m_updateRepo)));
+    request.setRawHeader("Accept", QByteArray("application/vnd.github+json"));
+    request.setRawHeader("User-Agent", QByteArray("MusicRip/" + m_currentVersion.toUtf8()));
+    request.setTransferTimeout(15000);
+
+    m_updateReply = m_network.get(request);
+    connect(m_updateReply, &QNetworkReply::finished, this, [this]() {
+        auto *reply = m_updateReply;
+        m_updateReply = nullptr;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        reply->deleteLater();
+        QString tag, url;
+        const bool ok = reply->error() == QNetworkReply::NoError
+            && status == 200
+            && latestReleaseInfo(QString::fromUtf8(body), m_updateRepo, tag, url);
+        m_updateVersion = tag;
+        m_updateUrl = url;
+        if (ok && isNewerVersion(tag, m_currentVersion))
+            setUpdateState("available");
+        else if (ok)
+            setUpdateState("current");
+        else
+            // A quiet outcome: offline, unreachable, or a failure — the app
+            // must never nag a user for a check that produced nothing.
+            setUpdateState("failed");
+    });
+}
+
+void Backend::openUpdateUrl() {
+    if (m_updateUrl.isEmpty())
+        return;
+    QDesktopServices::openUrl(QUrl(m_updateUrl));
 }
 
 QStringList Backend::findDevices() const {
@@ -121,6 +239,15 @@ void Backend::setAlbumName(QString name) {
     if (m_albumName == name) return;
     m_albumName = name;
     emit albumNameChanged();
+}
+
+void Backend::setBurnSpeed(QString speed) {
+    static const QStringList valid = {QStringLiteral("auto"), QStringLiteral("4x"),
+                                      QStringLiteral("8x"), QStringLiteral("16x"), QStringLiteral("32x")};
+    if (!valid.contains(speed)) return;
+    if (m_burnSpeed == speed) return;
+    m_burnSpeed = speed;
+    emit burnSpeedChanged();
 }
 
 void Backend::setFormat(QString format) {
@@ -385,10 +512,24 @@ void Backend::refreshAlbums() {
 
     m_albums = sortedNames;
     m_albumDetails = sortedDetails;
+    bool folderChanged = false;
     if (!m_albumFolder.isEmpty() && !QDir(m_albumFolder).exists()) {
         m_albumFolder.clear();
-        emit albumFolderChanged();
+        folderChanged = true;
     }
+    // Keep the dropdown consistent: when nothing is selected, pick the first album
+    // so the folder, the track list and the fit label all track the same album.
+    if (m_albumFolder.isEmpty() && !m_albumDetails.isEmpty()) {
+        m_albumFolder = m_albumDetails.first().toMap().value("path").toString();
+        folderChanged = true;
+    }
+    m_burnFiles = m_albumFolder.isEmpty() ? QStringList() : audioTracks(m_albumFolder);
+    if (m_albumFolder.isEmpty())
+        resetDuration();
+    else
+        probeAlbumFiles();
+    if (folderChanged)
+        emit albumFolderChanged();
     emit albumsChanged();
 }
 
@@ -396,6 +537,8 @@ void Backend::setAlbumFolder(QString path) {
     if (path.isEmpty()) {
         if (!m_albumFolder.isEmpty()) {
             m_albumFolder.clear();
+            m_burnFiles.clear();
+            resetDuration();
             emit albumFolderChanged();
         }
         return;
@@ -403,7 +546,96 @@ void Backend::setAlbumFolder(QString path) {
     const QString folder = QDir::cleanPath(path);
     if (m_albumFolder == folder) return;
     m_albumFolder = folder;
+    m_burnFiles = audioTracks(folder);
+    probeAlbumFiles();
     emit albumFolderChanged();
+}
+
+QString Backend::albumFit() const {
+    if (m_albumDuration < 0)
+        return QStringLiteral("unknown");
+    // A standard 12 cm audio CD holds ~80 minutes of audio (650-703 MB).
+    return m_albumDuration <= 80.0 * 60.0 ? QStringLiteral("fits") : QStringLiteral("tooBig");
+}
+
+void Backend::resetDuration() {
+    ++m_probeGeneration;
+    QObject::disconnect(m_probeReadyReadConn);
+    QObject::disconnect(m_probeFinishedConn);
+    m_probeReadyReadConn = QMetaObject::Connection();
+    m_probeFinishedConn = QMetaObject::Connection();
+    if (m_albumProbe.state() != QProcess::NotRunning) {
+        m_albumProbe.kill();
+        m_albumProbe.waitForFinished(4000);
+    }
+    m_probeOutput.clear();
+    m_probeFiles.clear();
+    m_probeIndex = 0;
+    m_probeTotal = 0.0;
+    m_probeFailed = false;
+    m_albumDuration = -1.0;
+    emit albumDurationChanged();
+}
+
+void Backend::probeAlbumFiles() {
+    resetDuration();
+    m_probeFiles = m_burnFiles;
+    if (m_probeFiles.isEmpty()) {
+        // Nothing to check — treat the total as 0 seconds (fits trivially).
+        m_albumDuration = 0.0;
+        emit albumDurationChanged();
+        return;
+    }
+    startProbe(m_probeGeneration);
+}
+
+void Backend::startProbe(int generation) {
+    if (generation != m_probeGeneration)
+        return;
+    if (m_probeIndex >= m_probeFiles.size()) {
+        m_albumDuration = m_probeFailed ? -1.0 : m_probeTotal;
+        emit albumDurationChanged();
+        return;
+    }
+    QObject::disconnect(m_probeReadyReadConn);
+    QObject::disconnect(m_probeFinishedConn);
+    m_probeReadyReadConn = QMetaObject::Connection();
+    m_probeFinishedConn = QMetaObject::Connection();
+    m_probeOutput.clear();
+    m_albumProbe.setProcessChannelMode(QProcess::MergedChannels);
+    m_probeReadyReadConn = connect(&m_albumProbe, &QProcess::readyRead, this, [this] {
+        m_probeOutput += m_albumProbe.readAllStandardOutput();
+    });
+    m_probeFinishedConn = connect(&m_albumProbe, &QProcess::finished, this, [this, generation](int exitCode, QProcess::ExitStatus /*status*/) {
+        if (generation != m_probeGeneration)
+            return;
+        m_probeOutput += m_albumProbe.readAllStandardOutput();
+        if (exitCode != 0) {
+            m_probeFailed = true;
+        } else {
+            for (const QString &line : m_probeOutput.split('\n')) {
+                const QString trimmed = line.trimmed();
+                if (trimmed.startsWith(QStringLiteral("duration="))) {
+                    const QString value = trimmed.mid(QStringLiteral("duration=").size()).trimmed();
+                    bool ok = false;
+                    const qreal seconds = value.toDouble(&ok);
+                    if (ok) {
+                        m_probeTotal += seconds;
+                    } else {
+                        m_probeFailed = true;
+                    }
+                }
+            }
+        }
+        m_probeIndex++;
+        startProbe(generation);
+    });
+    m_albumProbe.start(m_ffprobeCommand, {
+        QStringLiteral("-v"), QStringLiteral("error"),
+        QStringLiteral("-show_entries"), QStringLiteral("format=duration"),
+        QStringLiteral("-of"), QStringLiteral("default=noprint_wrappers=1"),
+        m_probeFiles.at(m_probeIndex),
+    });
 }
 
 void Backend::startBurn() {
@@ -463,6 +695,8 @@ void Backend::burnMusic() {
     setStatus("burning", tr("Writing the CD…"));
     setProgress(qreal(m_burnFiles.size()) / qreal(m_burnTotal));
     QStringList args{"-dao", "-audio", "-eject", QStringLiteral("dev=") + m_device};
+    if (m_burnSpeed != QLatin1String("auto"))
+        args << QStringLiteral("speed=") + m_burnSpeed.left(m_burnSpeed.length() - 1);  // strip the trailing "x"
     args << m_outputFiles;
     runProcess(m_burnCommand, args, [this](int exitCode, const QString &output) {
         if (m_cancel) return;

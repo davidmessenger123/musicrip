@@ -30,6 +30,11 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList albums READ albums NOTIFY albumsChanged)
     Q_PROPERTY(QList<QVariant> albumDetails READ albumDetails NOTIFY albumsChanged) // {name, path, trackCount}
     Q_PROPERTY(QString albumFolder READ albumFolder NOTIFY albumFolderChanged)
+    Q_PROPERTY(QString burnSpeed READ burnSpeed NOTIFY burnSpeedChanged)     // auto|4x|8x|16x|32x
+    Q_PROPERTY(qreal albumDuration READ albumDuration NOTIFY albumDurationChanged)     // seconds in the selected album; -1 while probing/unknown
+    Q_PROPERTY(QString albumFit READ albumFit NOTIFY albumDurationChanged)                // unknown|fits|tooBig
+    Q_PROPERTY(QString updateState READ updateState NOTIFY updateStateChanged)  // idle|checking|available|current|failed
+    Q_PROPERTY(QString updateVersion READ updateVersion NOTIFY updateStateChanged)  // latest release tag, e.g. "v0.2.0"
     Q_PROPERTY(QString lastFolder READ lastFolder NOTIFY lastFolderChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)        // 0.0..1.0 for the current job
     Q_PROPERTY(QString artistName READ artistName NOTIFY metadataChanged)    // applied artist (metadata)
@@ -44,7 +49,10 @@ public:
                      QString musicFolder = QDir::homePath() + "/Music",
                      QString ripCommand = "cdparanoia",
                      QString ffmpegCommand = "ffmpeg",
-                     QString burnCommand = "wodim");
+                     QString burnCommand = "wodim",
+                     QString ffprobeCommand = "ffprobe",
+                     QString currentVersion = "0.2.0",
+                     QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
     QString device() const { return m_device; }
@@ -57,6 +65,11 @@ public:
     QStringList albums() const { return m_albums; }
     QList<QVariant> albumDetails() const { return m_albumDetails; }
     QString albumFolder() const { return m_albumFolder; }
+    QString burnSpeed() const { return m_burnSpeed; }
+    qreal albumDuration() const { return m_albumDuration; }
+    QString updateState() const { return m_updateState; }
+    QString updateVersion() const { return m_updateVersion; }
+    QString albumFit() const;
     QString lastFolder() const { return m_lastFolder; }
     qreal progress() const { return m_progress; }
     Q_INVOKABLE bool hasTracks() const { return !m_tracks.isEmpty(); }
@@ -72,6 +85,10 @@ public:
     static QString albumFolderPath(const QString &musicFolder, const QString &artist, const QString &album);
     static QString trackFileName(int trackIndex, const QString &title, const QString &format);
 
+    // Pure helpers for the update check, kept test-visible.
+    static bool isNewerVersion(const QString &latest, const QString &current);
+    static bool latestReleaseInfo(const QString &json, const QString &repo, QString &tag, QString &url);
+
     ~Backend();
 
     Q_INVOKABLE void setMode(QString mode);
@@ -83,12 +100,15 @@ public:
     Q_INVOKABLE void startRip();
     Q_INVOKABLE void refreshAlbums();
     Q_INVOKABLE void setAlbumFolder(QString path);
+    Q_INVOKABLE void setBurnSpeed(QString speed);
     Q_INVOKABLE void startBurn();
     Q_INVOKABLE void cancelJob();
     Q_INVOKABLE void detectMetadata();
     Q_INVOKABLE void useMetadata();
     Q_INVOKABLE void useMetadata(QString artist, QStringList titles);
     Q_INVOKABLE void skipMetadata();
+    Q_INVOKABLE void checkUpdate();
+    Q_INVOKABLE void openUpdateUrl();
 
 signals:
     void modeChanged();
@@ -101,10 +121,13 @@ signals:
     void rippedCountChanged();
     void albumsChanged();
     void albumFolderChanged();
+    void burnSpeedChanged();
+    void albumDurationChanged();
     void lastFolderChanged();
     void progressChanged();
     void metadataChanged();
     void trackTitlesChanged();
+    void updateStateChanged();
 
 private:
     void refreshDevicesValue();
@@ -123,13 +146,25 @@ private:
     void setMetadataState(const QString &state);
     void finishMetadata(const QString &state, const QString &statusText = QString());
     void abortMetadata();
+    void setUpdateState(const QString &state);
     static QStringList audioTracks(const QString &folder);
     static QString sanitizeName(const QString &name);
+    void resetDuration();
+    void probeAlbumFiles();
+    void startProbe(int generation);
 
     QString m_musicFolder;
     QString m_ripCommand;
     QString m_ffmpegCommand;
     QString m_burnCommand;
+    QString m_burnSpeed = "auto";
+    QString m_ffprobeCommand;
+    QString m_currentVersion;
+    QString m_updateRepo;
+    QString m_updateState = "idle";
+    QString m_updateVersion;
+    QString m_updateUrl;
+    QNetworkReply *m_updateReply = nullptr;
 
     QString m_mode = "rip";
     QString m_device;
@@ -144,6 +179,16 @@ private:
     QString m_albumFolder;
     QString m_lastFolder;
     qreal m_progress = 0.0;
+    qreal m_albumDuration = -1.0;
+    QProcess m_albumProbe;
+    QMetaObject::Connection m_probeReadyReadConn;
+    QMetaObject::Connection m_probeFinishedConn;
+    QString m_probeOutput;
+    QStringList m_probeFiles;
+    int m_probeIndex = 0;
+    qreal m_probeTotal = 0.0;
+    bool m_probeFailed = false;
+    int m_probeGeneration = 0;
     int m_burnTotal = 0;
 
     // Metadata (MusicBrainz) state

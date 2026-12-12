@@ -1,5 +1,6 @@
 // musicrip — one line on what it does.
 
+#include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -17,7 +18,7 @@
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("musicrip");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion("0.2.0");
 
     // Matches the window to musicrip.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
@@ -33,7 +34,7 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    Backend backend;
+    Backend backend(nullptr, QDir::homePath() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", app.applicationVersion());
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
@@ -43,6 +44,14 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // The app checks once per launch for a newer release of this repo and
+    // shows it in the window when there is one. Skipped for the offscreen
+    // look-app harness, which must never hit the network.
+    if (qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT"))
+        ;
+    else
+        backend.checkUpdate();
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
