@@ -66,7 +66,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.6.0",
+                     QString currentVersion = "0.6.1",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }

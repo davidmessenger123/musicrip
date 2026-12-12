@@ -872,6 +872,90 @@ private slots:
         QVERIFY(!backend.statusText().contains(QStringLiteral("scsidev")));
     }
 
+    void burnIgnoresWodimWrappedWarnings() {
+        // The real wodim output wraps warnings in "wodim: " — e.g.
+        // "wodim: Warning: Cannot read drive buffer." — and the write still
+        // succeeds, so the burn is treated as done, not failed.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"scsidev: '/dev/sr0'\"\n"
+            "echo \"wodim: Warning: Cannot read drive buffer.\"\n"
+            "echo \"wodim: Warning: The DMA speed test has been skipped.\"\n"
+            "echo \"wodim: Insufficient 'file read' privileges.\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Album burned")));
+    }
+
+    void burnWodimWrappedWarningWinsAgainstBareRealError() {
+        // Privilege warnings (also wrapped in "wodim: ") are ignored; only
+        // the real error line stops the burn.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"wodim: Warning: Cannot read drive buffer.\"\n"
+            "echo \"wodim: Warning: The DMA speed test has been skipped.\"\n"
+            "echo \"wodim: Operation not permitted. Cannot open or use SCSI driver.\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot open or use SCSI driver")));
+        QVERIFY(!backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
+    }
+
+    void burnWodimWrappedWarningWinsOverBareRealError() {
+        // A wrapped "wodim:" warning is ignored; a wrapped real error
+        // surfaces as the reason.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"wodim: Warning: Cannot read drive buffer.\"\n"
+            "echo \"wodim: Input/output error. write_g1: scsi sendcmd: no error\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Input/output error")));
+        QVERIFY(!backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
+    }
+
     void burnWodimLineWinsOverWarningLine() {
         // When wodim prints both, its own line is the reason and the warning
         // line is noise around it.
