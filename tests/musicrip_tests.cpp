@@ -748,6 +748,32 @@ private slots:
         QVERIFY(burned.contains(QByteArray("track-01")));
     }
 
+    void burnPassesPadOptionToTheBurnCommand() {
+        // wodim requires audio tracks to be a multiple of 2352 bytes, and
+        // the converted WAV files are not — so the burn must pass -pad to pad
+        // each track instead of failing with "Bad audio track size".
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"$*\" > \"" + dir.path() + "/burned.txt\"; exit 0\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"; echo \"converted\" > \"$out\"; exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QFile burnedFile(dir.path() + "/burned.txt");
+        QVERIFY(burnedFile.open(QIODevice::ReadOnly));
+        const QByteArray burned = burnedFile.readAll();
+        QVERIFY(burned.contains(QByteArray("-pad")));
+    }
+
     void burnSpeedDefaultsToAutoAndRejectsUnknown() {
         QTemporaryDir dir;
         Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");

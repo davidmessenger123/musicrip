@@ -1009,7 +1009,9 @@ void Backend::startBurnStep(int index) {
 void Backend::burnMusic() {
     setStatus("burning", tr("Writing the CD…"));
     setProgress(qreal(m_burnFiles.size()) / qreal(m_burnTotal));
-    QStringList args{"-dao", "-audio", "-eject", QStringLiteral("dev=") + m_device};
+    // -pad pads each audio track to a multiple of 2352 bytes, which wodim
+    // requires — the ffmpeg-converted WAV files are not on a sector boundary.
+    QStringList args{"-dao", "-audio", "-pad", "-eject", QStringLiteral("dev=") + m_device};
     if (m_burnSpeed != QLatin1String("auto"))
         args << QStringLiteral("speed=") + m_burnSpeed.left(m_burnSpeed.length() - 1);  // strip the trailing "x"
     args << m_outputFiles;
