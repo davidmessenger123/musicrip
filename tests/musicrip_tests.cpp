@@ -1103,26 +1103,82 @@ private slots:
     }
 
     void parsesLatestReleaseJson() {
-        QString tag, url;
+        QString tag;
         QVERIFY(Backend::latestReleaseInfo(
-            QStringLiteral("{\"tag_name\": \"v0.2.0\", \"html_url\": \"https://example.com/rel\"}"),
-            QStringLiteral("davidmessenger123/musicrip"), tag, url));
+            QStringLiteral("{\"tag_name\": \"v0.2.0\", \"html_url\": \"https://example.com/rel\"}"), tag));
         QCOMPARE(tag, QString("v0.2.0"));
-        QCOMPARE(url, QString("https://example.com/rel"));
 
-        // No html_url: the repo's releases page is the fallback.
         QVERIFY(Backend::latestReleaseInfo(
-            QStringLiteral("{\"tag_name\": \"v0.2.0\"}"),
-            QStringLiteral("davidmessenger123/musicrip"), tag, url));
+            QStringLiteral("{\"tag_name\": \"v0.2.0\"}"), tag));
         QCOMPARE(tag, QString("v0.2.0"));
-        QCOMPARE(url, QString("https://github.com/davidmessenger123/musicrip/releases/latest"));
 
         // No tag: nothing to act on.
         QVERIFY(!Backend::latestReleaseInfo(
-            QStringLiteral("{\"html_url\": \"https://example.com/rel\"}"),
-            QStringLiteral("davidmessenger123/musicrip"), tag, url));
+            QStringLiteral("{\"html_url\": \"https://example.com/rel\"}"), tag));
         QVERIFY(!Backend::latestReleaseInfo(
-            QStringLiteral("not json"), QStringLiteral("davidmessenger123/musicrip"), tag, url));
+            QStringLiteral("not json"), tag));
+    }
+
+    void updateFailsWhenTheSourceFolderIsMissing() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setSourceDir(dir.path() + "/nonexistent");
+
+        backend.startUpdate();
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("nonexistent")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("not found")));
+    }
+
+    void updateRunsTheUpdateScriptAndReportsDone() {
+        QTemporaryDir dir;
+        const QString source = dir.path() + "/source";
+        QVERIFY(QDir().mkpath(source + "/bin"));
+        const QString script = source + "/bin/update";
+        QVERIFY(write(script, ("#!/bin/bash\necho 'pull ok'\ntouch '" + source + "/ran'\nexit 0\n").toUtf8()));
+        QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setSourceDir(source);
+
+        bool finished = false;
+        bool succeeded = false;
+        QObject::connect(&backend, &Backend::updateFinished, [&](bool success) {
+            finished = true;
+            succeeded = success;
+        });
+
+        backend.startUpdate();
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(finished);
+        QVERIFY(succeeded);
+        QVERIFY(QFile::exists(source + "/ran"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Updated")));
+    }
+
+    void updateReportsTheFailureReason() {
+        QTemporaryDir dir;
+        const QString source = dir.path() + "/source";
+        QVERIFY(QDir().mkpath(source + "/bin"));
+        const QString script = source + "/bin/update";
+        QVERIFY(write(script, QByteArray("#!/bin/bash\nprintf 'merge conflict: git pull failed\n'\nexit 1\n")));
+        QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setSourceDir(source);
+
+        bool finished = false;
+        bool succeeded = false;
+        QObject::connect(&backend, &Backend::updateFinished, [&](bool success) {
+            finished = true;
+            succeeded = success;
+        });
+
+        backend.startUpdate();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(finished);
+        QVERIFY(!succeeded);
+        QVERIFY(backend.statusText().contains(QStringLiteral("merge conflict")));
     }
 
     void ripRequiresAScan() {

@@ -62,5 +62,11 @@
   "too big for one CD": "too big for one CD",
   "Tracks to burn": "Tracks to burn",
   "Burn failed: %1": "Burn failed: %1",
-  "Burn failed: could not convert track %1 — %2": "Burn failed: could not convert track %1 — %2"
+  "Burn failed: could not convert track %1 — %2": "Burn failed: could not convert track %1 — %2",
+  "Version %1": "Version %1",
+  "Updating MusicRip…": "Updating MusicRip…",
+  "Updated": "Updated",
+  "Source folder %1 not found — update manually (see README)": "Source folder %1 not found — update manually (see README)",
+  "Update failed — %1": "Update failed — %1",
+  "Update failed": "Update failed"
 }

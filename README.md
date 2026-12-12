@@ -84,14 +84,20 @@ cmake --install build --prefix ~/.local
 
 ### Updates and releases
 
-MusicRip does not self-update — there is no in-app installer. Once per launch it asks the
-GitHub releases API of its repository for the latest release and compares it against the
-version it was built with. If the latest release is newer, an **Update to `<tag>`** button
-appears in the status row; clicking it opens the release page in your browser.
+MusicRip updates itself. Once per launch it asks the GitHub releases API of its repository
+for the latest release and compares it against the version it was built with. If the latest
+release is newer, an **Update to `<tag>`** button appears in the status row; clicking it
+runs `bin/update` in the source folder (`git pull` → `bin/build` → `cmake --install build`),
+and once that finishes MusicRip quits and relaunches the freshly installed binary.
 
-The check is quiet: no button and no dialog when the latest release is not newer than the
-built version, and it fails silently when the network or GitHub is unreachable. To pick up an update,
-install it the usual way (see [Update](#update) above), then relaunch.
+The automatic update runs in the source folder the app was built from — by default
+`~/Work/musicrip` — so clone the repository there if you want the button to work. If the
+source folder is missing, or the update fails (a merge conflict, a build error), the status
+line reports the reason and the app keeps running; you can do the steps by hand (see
+[Update](#update) above) and relaunch.
+
+The check itself is quiet: no button and no dialog when the latest release is not newer
+than the built version, and it fails silently when the network or GitHub is unreachable.
 
 ### Manual update (installs without the update check)
 

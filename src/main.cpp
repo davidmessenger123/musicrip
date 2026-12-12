@@ -9,6 +9,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTimer>
+#include <QProcess>
 #include <QUrl>
 
 #include "backend.h"
@@ -18,7 +19,7 @@
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("musicrip");
-    app.setApplicationVersion("0.4.1");
+    app.setApplicationVersion("0.5.0");
 
     // Matches the window to musicrip.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
@@ -48,6 +49,16 @@ int main(int argc, char *argv[]) {
     // The app checks once per launch for a newer release of this repo and
     // shows it in the window when there is one. Skipped for the offscreen
     // look-app harness, which must never hit the network.
+    // An automatic update replaces the installed binary — quit and relaunch the
+    // freshly installed app. Only on a successful update.
+    QObject::connect(&backend, &Backend::updateFinished, &app, [&app](bool success) {
+        if (!success)
+            return;
+        const QString binary = QDir::homePath() + "/.local/bin/musicrip";
+        if (QProcess::startDetached(binary))
+            QCoreApplication::quit();
+    });
+
     if (qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT"))
         ;
     else

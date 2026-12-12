@@ -12,7 +12,6 @@
 #include <QPair>
 #include <QMap>
 #include <QUrl>
-#include <QDesktopServices>
 #include <algorithm>
 #include <memory>
 
@@ -170,20 +169,14 @@ bool Backend::isNewerVersion(const QString &latest, const QString &current) {
     return false;
 }
 
-bool Backend::latestReleaseInfo(const QString &json, const QString &repo, QString &tag, QString &url) {
+bool Backend::latestReleaseInfo(const QString &json, QString &tag) {
     const auto doc = QJsonDocument::fromJson(json.toUtf8());
     if (!doc.isObject())
         return false;
-    const auto obj = doc.object();
-    const QString tagName = obj.value("tag_name").toString().trimmed();
+    const QString tagName = doc.object().value("tag_name").toString().trimmed();
     if (tagName.isEmpty())
         return false;
     tag = tagName;
-    url = obj.value("html_url").toString().trimmed();
-    if (url.isEmpty() && !repo.isEmpty())
-        url = QStringLiteral("https://github.com/%1/releases/latest").arg(repo);
-    if (url.isEmpty())
-        return false;
     return true;
 }
 
@@ -208,12 +201,11 @@ void Backend::checkUpdate() {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
         reply->deleteLater();
-        QString tag, url;
+        QString tag;
         const bool ok = reply->error() == QNetworkReply::NoError
             && status == 200
-            && latestReleaseInfo(QString::fromUtf8(body), m_updateRepo, tag, url);
+            && latestReleaseInfo(QString::fromUtf8(body), tag);
         m_updateVersion = tag;
-        m_updateUrl = url;
         if (ok && isNewerVersion(tag, m_currentVersion))
             setUpdateState("available");
         else if (ok)
@@ -225,10 +217,44 @@ void Backend::checkUpdate() {
     });
 }
 
-void Backend::openUpdateUrl() {
-    if (m_updateUrl.isEmpty())
+void Backend::setSourceDir(const QString &dir) {
+    m_sourceDir = dir;
+}
+
+void Backend::startUpdate() {
+    if (m_process.state() != QProcess::NotRunning)
         return;
-    QDesktopServices::openUrl(QUrl(m_updateUrl));
+    const QString script = QDir(m_sourceDir).filePath(QStringLiteral("bin/update"));
+    if (!QDir(m_sourceDir).exists() || !QFileInfo(script).exists() || !QFileInfo(script).isExecutable()) {
+        fail(tr("Source folder %1 not found — update manually (see README)").arg(m_sourceDir));
+        emit updateFinished(false);
+        return;
+    }
+    setStatus("updating", tr("Updating MusicRip…"));
+    runProcess(script, QStringList(), [this](int exitCode, const QString &output) {
+        if (exitCode == 0) {
+            setStatus("done", tr("Updated"));
+            emit updateFinished(true);
+            return;
+        }
+        // The reason is the last non-empty line of the update output (the
+        // failing step's error), left like the burn-failure reason.
+        const QStringList lines = output.trimmed().split(QLatin1Char('\n'));
+        QString reason;
+        for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+            const QString line = it->trimmed();
+            if (!line.isEmpty()) {
+                reason = line;
+                break;
+            }
+        }
+        if (reason.isEmpty()) {
+            setStatus("error", tr("Update failed"));
+        } else {
+            setStatus("error", tr("Update failed — %1").arg(reason.left(160)));
+        }
+        emit updateFinished(false);
+    });
 }
 
 QStringList Backend::findDevices() const {
@@ -823,7 +849,7 @@ void Backend::finishBurn() {
 }
 
 void Backend::cancelJob() {
-    if (m_status != "scanning" && m_status != "ripping" && m_status != "burning")
+    if (m_status != "scanning" && m_status != "ripping" && m_status != "burning" && m_status != "updating")
         return;
     m_cancel = true;
     m_onDone = nullptr;

@@ -36,6 +36,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString albumFit READ albumFit NOTIFY albumDurationChanged)                // unknown|fits|tooBig
     Q_PROPERTY(QString updateState READ updateState NOTIFY updateStateChanged)  // idle|checking|available|current|failed
     Q_PROPERTY(QString updateVersion READ updateVersion NOTIFY updateStateChanged)  // latest release tag, e.g. "v0.2.0"
+    Q_PROPERTY(QString currentVersion READ currentVersion NOTIFY currentVersionChanged)  // the version this build was made with
     Q_PROPERTY(QString lastFolder READ lastFolder NOTIFY lastFolderChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)        // 0.0..1.0 for the current job
     Q_PROPERTY(QString artistName READ artistName NOTIFY metadataChanged)    // applied artist (metadata)
@@ -53,7 +54,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.4.1",
+                     QString currentVersion = "0.5.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -71,6 +72,7 @@ public:
     qreal albumDuration() const { return m_albumDuration; }
     QString updateState() const { return m_updateState; }
     QString updateVersion() const { return m_updateVersion; }
+    QString currentVersion() const { return m_currentVersion; }
     QString albumFit() const;
     QString lastFolder() const { return m_lastFolder; }
     qreal progress() const { return m_progress; }
@@ -91,7 +93,7 @@ public:
 
     // Pure helpers for the update check, kept test-visible.
     static bool isNewerVersion(const QString &latest, const QString &current);
-    static bool latestReleaseInfo(const QString &json, const QString &repo, QString &tag, QString &url);
+    static bool latestReleaseInfo(const QString &json, QString &tag);
 
     ~Backend();
 
@@ -113,7 +115,11 @@ public:
     Q_INVOKABLE void useMetadata(QString artist, QStringList titles);
     Q_INVOKABLE void skipMetadata();
     Q_INVOKABLE void checkUpdate();
-    Q_INVOKABLE void openUpdateUrl();
+    Q_INVOKABLE void startUpdate();
+
+    // Where the update runs. Tests point it at a fake clone; the app leaves
+    // the default.
+    void setSourceDir(const QString &dir);
 
 signals:
     void modeChanged();
@@ -135,6 +141,8 @@ signals:
     void burnOrderChanged();
     void trackDurationsChanged();
     void updateStateChanged();
+    void updateFinished(bool success);
+    void currentVersionChanged();
 
 private:
     void refreshDevicesValue();
@@ -171,8 +179,8 @@ private:
     QString m_updateRepo;
     QString m_updateState = "idle";
     QString m_updateVersion;
-    QString m_updateUrl;
     QNetworkReply *m_updateReply = nullptr;
+    QString m_sourceDir;
 
     QString m_mode = "rip";
     QString m_device;

@@ -1,0 +1,11 @@
+#!/bin/bash
+# Update MusicRip from the clone this script lives in: pull, rebuild, install.
+# Called by the app when the Update button is clicked.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+git pull --ff-only
+bin/build
+cmake --install build --prefix ~/.local

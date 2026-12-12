@@ -20,7 +20,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool busy: backend.status === "scanning" || backend.status === "ripping" || backend.status === "burning"
+    readonly property bool busy: backend.status === "scanning" || backend.status === "ripping" || backend.status === "burning" || backend.status === "updating"
 
     readonly property bool textFocused: deviceField.activeFocus || albumNameField.activeFocus || burnDeviceField.activeFocus
 
@@ -74,6 +74,18 @@ ApplicationWindow {
         anchors.fill: parent
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
+
+        Label {
+            id: versionNote
+            objectName: "versionNote"
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 26
+            anchors.rightMargin: 26
+            text: qsTr("Version %1").arg(backend.currentVersion)
+            color: theme.colors.muted
+            font.pixelSize: 11
+        }
 
         RowLayout {
             id: tabRow
@@ -626,11 +638,11 @@ ApplicationWindow {
             }
             Button {
                 objectName: "updateButton"
-                text: qsTr("Update to %1", backend.updateVersion)
-                visible: backend.updateState === "available"
+                text: qsTr("Update to %1").arg(backend.updateVersion)
+                visible: backend.updateState === "available" && !win.busy
                 focusPolicy: Qt.NoFocus
                 Material.roundedScale: theme.radius
-                onClicked: backend.openUpdateUrl()
+                onClicked: backend.startUpdate()
             }
             Button {
                 objectName: "cancelButton"
