@@ -47,14 +47,14 @@ bool naturalLess(const QString &a, const QString &b) {
 }
 
 
-// wodim prints its real reason on a line beginning with its tool name —
+// wodim reports real errors on a line beginning with its tool name —
 // e.g. "wodim: No such file or directory. Cannot open '/dev/sr0'." —
-// or as a "Warning:" line — e.g. "Warning: Cannot read drive buffer" —
-// while header lines (scsidev:/devname:/scsibus:) carry no reason. Prefer the
-// wodim: line, then the Warning line, skipping the header lines, and let the
-// caller fall back to the first non-empty line only if neither is present.
+// while header lines (scsidev:/devname:/scsibus:), "Warning:" lines and
+// informational lines (e.g. "Linux sg driver version: ...") carry no error.
+// Warnings are ignored: only a wodim: line stops the burn. If no real-error
+// line is present, the function returns an empty string and the caller
+// treats the write as done.
 QString wodimReason(const QString &output) {
-    QString warning;
     for (const QString &line : output.trimmed().split('\n')) {
         const QString trimmed = line.trimmed();
         if (trimmed.startsWith(QStringLiteral("wodim:"))) {
@@ -62,21 +62,6 @@ QString wodimReason(const QString &output) {
             if (!reason.isEmpty())
                 return reason.left(160);
         }
-        if (trimmed.startsWith(QStringLiteral("Warning:")) && warning.isEmpty())
-            warning = trimmed.mid(QStringLiteral("Warning:").length()).trimmed().left(160);
-    }
-    if (!warning.isEmpty())
-        return warning;
-    // Skip inert header lines and surface the first line that looks like a fact.
-    for (const QString &line : output.trimmed().split('\n')) {
-        const QString trimmed = line.trimmed();
-        if (trimmed.isEmpty())
-            continue;
-        if (trimmed.startsWith(QStringLiteral("scsidev:"))
-            || trimmed.startsWith(QStringLiteral("devname:"))
-            || trimmed.startsWith(QStringLiteral("scsibus:")))
-            continue;
-        return trimmed.left(160);
     }
     return QString();
 }
@@ -827,16 +812,17 @@ void Backend::burnMusic() {
     args << m_outputFiles;
     runProcess(m_burnCommand, args, [this](int exitCode, const QString &output) {
         if (m_cancel) return;
-        if (exitCode != 0) {
-            // Prefer the line wodim itself reports as the reason; wodimReason
-            // already skips inert header lines, so a plain first line is only
-            // a last resort.
-            const QString reason = wodimReason(output);
-            const QString fallback = output.trimmed().split('\n').value(0).trimmed().left(160);
-            const QString reasonText = reason.isEmpty() ? fallback : reason;
-            fail(reasonText.isEmpty()
-                 ? tr("Burn failed — the CD did not write")
-                 : tr("Burn failed: %1").arg(reasonText));
+        // Warnings are ignored: only a line wodim itself reports as a real
+        // error (a "wodim:" line) stops the burn, regardless of exit code.
+        const QString reason = wodimReason(output);
+        if (!reason.isEmpty()) {
+            fail(tr("Burn failed: %1").arg(reason));
+            return;
+        }
+        // wodim exited without a real-error line but also printed nothing at
+        // all — the write did not happen, so fail with a generic reason.
+        if (output.trimmed().isEmpty() && exitCode != 0) {
+            fail(tr("Burn failed — the CD did not write"));
             return;
         }
         finishBurn();

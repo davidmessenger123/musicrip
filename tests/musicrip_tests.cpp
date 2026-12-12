@@ -794,9 +794,9 @@ private slots:
         QVERIFY(!backend.statusText().contains(QStringLiteral("scsidev")));
     }
 
-    void burnFailureSurfacesTheRealReasonWhenItOnlyPrintsAHeaderAndNothingElse() {
-        // If wodim prints no "wodim:" line at all, fall back to the first
-        // non-empty line rather than claiming nothing was reported.
+    void burnTreatsInertHeadersAsDone() {
+        // An inert header line (scsidev:/devname:/scsibus:) carries no reason,
+        // so it must not stop the burn.
         QTemporaryDir dir;
         const QString device = dir.path() + "/fake-device";
         write(device, "drive");
@@ -815,13 +815,13 @@ private slots:
         backend.setDevice(device);
         backend.setAlbumFolder(album);
         backend.startBurn();
-        QTRY_COMPARE(backend.status(), QString("error"));
-        QVERIFY(backend.statusText().contains(QStringLiteral("scsidev")));
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Album burned")));
     }
 
-    void burnFailureSurfacesTheWarningLineWhenThereIsNoWodimLine() {
-        // wodim versions that print only a "Warning:" line (no "wodim:" line)
-        // must still surface the reason — after stripping the "Warning:" prefix.
+    void burnIgnoresWarningsThatCarryNoRealError() {
+        // A "Warning:" line alone (no "wodim:" line) is ignored: the write is
+        // treated as done and the burn does not stop.
         QTemporaryDir dir;
         const QString device = dir.path() + "/fake-device";
         write(device, "drive");
@@ -840,14 +840,13 @@ private slots:
         backend.setDevice(device);
         backend.setAlbumFolder(album);
         backend.startBurn();
-        QTRY_COMPARE(backend.status(), QString("error"));
-        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
-        QVERIFY(!backend.statusText().contains(QStringLiteral("Warning:")));
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Album burned")));
     }
 
-    void burnFailureSurfacesTheWarningLineOverTheHeaderLines() {
-        // The scsidev/devname header lines carry no reason, so a "Warning:"
-        // line behind them must still be what surfaces.
+    void burnIgnoresWarningsBehindInertHeaders() {
+        // Header lines (scsidev:/devname:) and a "Warning:" line behind them
+        // carry no real error, so the write is treated as done.
         QTemporaryDir dir;
         const QString device = dir.path() + "/fake-device";
         write(device, "drive");
@@ -868,8 +867,8 @@ private slots:
         backend.setDevice(device);
         backend.setAlbumFolder(album);
         backend.startBurn();
-        QTRY_COMPARE(backend.status(), QString("error"));
-        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Album burned")));
         QVERIFY(!backend.statusText().contains(QStringLiteral("scsidev")));
     }
 
@@ -922,6 +921,55 @@ private slots:
         backend.startBurn();
         QTRY_COMPARE(backend.status(), QString("error"));
         QVERIFY(backend.statusText().contains(QStringLiteral("Input/output error")));
+    }
+
+    void burnFailsOnRealErrorLineEvenWhenExitCodeIsZero() {
+        // A wodim: line is a real error and stops the burn even when wodim
+        // exits with status 0.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"wodim: write failed: Input/output error\"\n"
+            "exit 0\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Input/output error")));
+    }
+
+    void burnFailsOnEmptyOutputWithNonZeroExit() {
+        // wodim exits non-zero without printing anything at all: the CD did
+        // not write, so the burn fails with a generic reason.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("the CD did not write")));
     }
 
     void burnConversionFailureSurfacesTheToolOutput() {
