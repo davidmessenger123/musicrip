@@ -68,5 +68,22 @@
   "Updated": "Opdateret",
   "Source folder %1 not found — update manually (see README)": "Kildemappen %1 blev ikke fundet — opdater manuelt (se README)",
   "Update failed — %1": "Opdatering fejlede — %1",
-  "Update failed": "Opdatering fejlede"
+  "Update failed": "Opdatering fejlede",
+  "Mute": "Stum",
+  "Unmute": "Lyd til",
+  "Next": "Næste",
+  "Pause": "Pause",
+  "Play": "Afspil",
+  "Playing": "Afspilles",
+  "Player": "Afspiller",
+  "Player mode": "Afspillertilstand",
+  "Previous": "Forrige",
+  "Repeat: all": "Gentag: ALT",
+  "Repeat: off": "Gentag: FRA",
+  "Repeat: one": "Gentag: É",
+  "Shuffle off": "Tilfældig: FRA",
+  "Shuffle on": "Tilfældig: TIL",
+  "Stop": "Stop",
+  "Tracks": "Spor",
+  "Volume": "Lydstyrke"
 }

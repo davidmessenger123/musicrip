@@ -1347,6 +1347,121 @@ private slots:
         QCOMPARE(backend.status(), QString("error"));
         QVERIFY(backend.statusText().contains(QStringLiteral("already exists")));
     }
+
+    void playerTracksMirrorTheAlbumContents() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-02.flac", "x");
+        write(album + "/track-01.flac", "x");
+        write(album + "/notes.txt", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+        QCOMPARE(backend.playerTracks().size(), 2);
+        QCOMPARE(backend.playerTracks().at(0), album + "/track-01.flac");
+        QCOMPARE(backend.playerTracks().at(1), album + "/track-02.flac");
+    }
+
+    void playerStartsStoppedWithFullVolumeAndNoErrors() {
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.playerState(), QStringLiteral("stopped"));
+        QCOMPARE(backend.playerIndex(), -1);
+        QCOMPARE(backend.playerVolume(), 1.0);
+        QCOMPARE(backend.playerDuration(), 0.0);
+        QVERIFY(!backend.playerMuted());
+        QVERIFY(!backend.playerShuffle());
+        QCOMPARE(backend.playerRepeat(), QStringLiteral("off"));
+        QVERIFY(backend.playerError().isEmpty());
+        QVERIFY(backend.playerTracks().isEmpty());
+    }
+
+    void playerTrackListResetsWhenTheFolderChanges() {
+        QTemporaryDir dir;
+        const QString albumA = dir.path() + "/Music" + QLatin1Char('/') + "Album A";
+        const QString albumB = dir.path() + "/Music" + QLatin1Char('/') + "Album B";
+        QDir().mkpath(albumA);
+        QDir().mkpath(albumB);
+        write(albumA + "/track-01.flac", "x");
+        write(albumB + "/track-01.flac", "x");
+        write(albumB + "/track-02.mp3", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(albumA);
+        QCOMPARE(backend.playerTracks().size(), 1);
+        backend.setAlbumFolder(albumB);
+        QCOMPARE(backend.playerTracks().size(), 2);
+        QCOMPARE(backend.playerIndex(), -1);
+        backend.setAlbumFolder(QString());
+        QVERIFY(backend.playerTracks().isEmpty());
+        QCOMPARE(backend.playerIndex(), -1);
+    }
+
+    void playerControlsAreToggledAndReset() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+
+        backend.setPlayerVolume(0.5);
+        QCOMPARE(backend.playerVolume(), 0.5);
+
+        backend.togglePlayerShuffle();
+        QVERIFY(backend.playerShuffle());
+        backend.togglePlayerShuffle();
+        QVERIFY(!backend.playerShuffle());
+
+        backend.cyclePlayerRepeat();
+        QCOMPARE(backend.playerRepeat(), QStringLiteral("all"));
+        backend.cyclePlayerRepeat();
+        QCOMPARE(backend.playerRepeat(), QStringLiteral("one"));
+        backend.cyclePlayerRepeat();
+        QCOMPARE(backend.playerRepeat(), QStringLiteral("off"));
+
+        backend.togglePlayerMute();
+        QVERIFY(backend.playerMuted());
+        backend.togglePlayerMute();
+        QVERIFY(!backend.playerMuted());
+    }
+
+    void windowPlayerTabShowsPlayerPanel() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        backend.setDevice(QString());
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *ripPanel = item(window->contentItem(), "ripPanel");
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *playerPanel = item(window->contentItem(), "playerPanel");
+        QVERIFY(ripPanel);
+        QVERIFY(playerPanel);
+        QVERIFY(ripPanel->property("visible").toBool());
+        QVERIFY(!playerPanel->property("visible").toBool());
+
+        QTest::keyClick(window, '3');
+        QTRY_COMPARE(backend.mode(), QString("player"));
+        QTRY_VERIFY(playerPanel->property("visible").toBool());
+        QTRY_VERIFY(!ripPanel->property("visible").toBool());
+
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(MusicRipTests)

@@ -12,6 +12,7 @@
 #include <QPair>
 #include <QMap>
 #include <QUrl>
+#include <QRandomGenerator>
 #include <algorithm>
 #include <memory>
 
@@ -69,7 +70,12 @@ QString wodimReason(const QString &output) {
 } // namespace
 
 Backend::~Backend() {
+    m_player.stop();
     m_cancel = true;
+    // Disconnect the probe slots before killing the probe: the finished signal
+    // fires inside waitForFinished and would restart the probe on a dying object.
+    QObject::disconnect(m_probeReadyReadConn);
+    QObject::disconnect(m_probeFinishedConn);
     if (m_process.state() != QProcess::NotRunning) {
         m_process.kill();
         m_process.waitForFinished(1000);
@@ -107,6 +113,44 @@ Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QStri
         setStatus("error", tr("No CD drive found — connect one"));
     else
         setStatus("idle", tr("Ready"));
+
+    // Media player: wire the audio output and mirror QMediaPlayer into simple properties
+    m_audioOutput.setVolume(m_playerVolume);
+    m_player.setAudioOutput(&m_audioOutput);
+    connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState newState) {
+        if (newState == QMediaPlayer::PlayingState)
+            m_playerState = QStringLiteral("playing");
+        else if (newState == QMediaPlayer::PausedState)
+            m_playerState = QStringLiteral("paused");
+        else
+            m_playerState = QStringLiteral("stopped");
+        emit playerStateChanged();
+    });
+    connect(&m_player, &QMediaPlayer::durationChanged, this, [this](qint64 duration) {
+        m_playerDuration = qreal(duration) / 1000.0;
+        emit playerDurationChanged();
+    });
+    connect(&m_player, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
+        m_playerPosition = qreal(position) / 1000.0;
+        emit playerPositionChanged();
+    });
+    connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
+        if (status == QMediaPlayer::EndOfMedia)
+            handleTrackEnd();
+    });
+    connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error /*error*/, const QString &errorString) {
+        m_playerError = errorString;
+        emit playerErrorChanged();
+    });
+    connect(&m_audioOutput, &QAudioOutput::volumeChanged, this, [this](float volume) {
+        m_playerVolume = volume;
+        emit playerVolumeChanged();
+    });
+    connect(&m_audioOutput, &QAudioOutput::mutedChanged, this, [this](bool muted) {
+        m_playerMuted = muted;
+        emit playerMutedChanged();
+    });
+    rebuildPlayerTracks();
 }
 
 // --- Update check (GitHub releases) ---
@@ -267,7 +311,7 @@ void Backend::refreshDevicesValue() {
 void Backend::setMode(QString mode) {
     if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
         return;
-    if (mode != "rip" && mode != "burn")
+    if (mode != "rip" && mode != "burn" && mode != "player")
         return;
     if (m_mode == mode)
         return;
@@ -601,6 +645,7 @@ void Backend::refreshAlbums() {
     if (folderChanged)
         emit albumFolderChanged();
     emit albumsChanged();
+    rebuildPlayerTracks();
     emit burnOrderChanged();
 }
 
@@ -611,6 +656,7 @@ void Backend::setAlbumFolder(QString path) {
             m_burnFiles.clear();
             resetDuration();
             emit albumFolderChanged();
+            rebuildPlayerTracks();
         }
         return;
     }
@@ -620,7 +666,158 @@ void Backend::setAlbumFolder(QString path) {
     m_burnFiles = audioTracks(folder);
     probeAlbumFiles();
     emit albumFolderChanged();
+    rebuildPlayerTracks();
     emit burnOrderChanged();
+}
+
+// --- Media player: play the selected album's tracks ---
+
+void Backend::rebuildPlayerTracks() {
+    const QStringList tracks = m_albumFolder.isEmpty() ? QStringList() : audioTracks(m_albumFolder);
+    if (tracks == m_playerTracks)
+        return; // Nothing changed: keep the player where it is
+    if (m_player.playbackState() != QMediaPlayer::StoppedState)
+        m_player.stop();
+    m_playerTracks = tracks;
+    m_playerIndex = -1;
+    m_playerState = QStringLiteral("stopped");
+    m_playerPosition = 0.0;
+    m_playerDuration = 0.0;
+    m_playerError.clear();
+    emit playerTracksChanged();
+    emit playerIndexChanged();
+    emit playerStateChanged();
+    emit playerPositionChanged();
+    emit playerDurationChanged();
+    emit playerErrorChanged();
+}
+
+int Backend::shuffleTracks() const {
+    QRandomGenerator gen;
+    int index = m_playerIndex;
+    while (index == m_playerIndex)
+        index = gen.bounded(m_playerTracks.size());
+    return index;
+}
+
+void Backend::handleTrackEnd() {
+    if (m_playerRepeat == "one" && m_playerIndex >= 0 && m_playerIndex < m_playerTracks.size()) {
+        m_player.setPosition(0);
+        m_player.play();
+        return;
+    }
+    nextTrack();
+}
+
+void Backend::play() {
+    if (m_playerIndex < 0 || m_playerIndex >= m_playerTracks.size())
+        return;
+    const qreal position = m_player.position();
+    if (m_playerDuration > 0.0 && position >= m_playerDuration - 0.05)
+        m_player.setPosition(0);
+    m_player.play();
+}
+
+void Backend::pause() {
+    if (m_player.playbackState() != QMediaPlayer::PlayingState)
+        return;
+    m_player.pause();
+}
+
+void Backend::stop() {
+    if (m_player.playbackState() == QMediaPlayer::StoppedState)
+        return;
+    m_player.stop();
+}
+
+void Backend::togglePlayPause() {
+    if (m_player.playbackState() == QMediaPlayer::PlayingState) {
+        m_player.pause();
+        return;
+    }
+    if (m_playerIndex >= 0 && m_playerIndex < m_playerTracks.size())
+        play();
+}
+
+void Backend::nextTrack() {
+    if (m_playerTracks.isEmpty())
+        return;
+    if (m_playerShuffle && m_playerTracks.size() > 1) {
+        goToTrack(shuffleTracks());
+        return;
+    }
+    int next = m_playerIndex + 1;
+    if (next >= m_playerTracks.size()) {
+        if (m_playerRepeat != "all") {
+            stop();                    // end of the library: stop, keep the track selected
+            return;
+        }
+        next = 0;                     // repeat all: wrap around
+    }
+    goToTrack(next);
+}
+
+void Backend::previousTrack() {
+    if (m_playerTracks.isEmpty())
+        return;
+    if (m_playerIndex < 0) {
+        goToTrack(0);
+        return;
+    }
+    if (m_playerPosition > 3.0) {     // past the first three seconds: restart the track
+        m_player.setPosition(0);
+        return;
+    }
+    if (m_playerShuffle && m_playerTracks.size() > 1) {
+        goToTrack(shuffleTracks());
+        return;
+    }
+    int previous = m_playerIndex - 1;
+    if (previous < 0)
+        previous = m_playerRepeat == "all" ? m_playerTracks.size() - 1 : 0;
+    goToTrack(previous);
+}
+
+void Backend::goToTrack(int index) {
+    if (index < 0 || index >= m_playerTracks.size())
+        return;
+    m_playerIndex = index;
+    m_playerError.clear();
+    m_player.stop();
+    m_player.setSource(QUrl::fromLocalFile(m_playerTracks.at(index)));
+    m_player.play();
+    emit playerIndexChanged();
+    emit playerErrorChanged();
+}
+
+void Backend::setPlayerPosition(qreal seconds) {
+    if (m_playerDuration <= 0.0)
+        return;
+    const qreal clamped = qBound(0.0, seconds, m_playerDuration);
+    m_player.setPosition(qint64(clamped * 1000.0));
+}
+
+void Backend::setPlayerVolume(qreal volume) {
+    m_audioOutput.setVolume(float(qBound(0.0, volume, 1.0)));
+}
+
+void Backend::togglePlayerMute() {
+    m_audioOutput.setMuted(!m_playerMuted);
+}
+
+void Backend::togglePlayerShuffle() {
+    m_playerShuffle = !m_playerShuffle;
+    emit playerShuffleChanged();
+}
+
+void Backend::cyclePlayerRepeat() {
+    if (m_playerRepeat == QStringLiteral("off"))
+        m_playerRepeat = QStringLiteral("all");
+    else if (m_playerRepeat == QStringLiteral("all"))
+        m_playerRepeat = QStringLiteral("one");
+    else
+        m_playerRepeat = QStringLiteral("off");
+    emit playerRepeatChanged();
 }
 
 QString Backend::albumFit() const {

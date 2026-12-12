@@ -52,10 +52,17 @@ ApplicationWindow {
             backend.refreshAlbums();
         }
     }
+    Shortcut {
+        sequence: "3"
+        enabled: !win.textFocused
+        onActivated: backend.setMode("player")
+    }
 
     function primaryAction() {
         if (backend.mode === "burn") {
             backend.startBurn();
+        } else if (backend.mode === "player") {
+            backend.togglePlayPause();
         } else if (backend.hasTracks()) {
             backend.startRip();
         } else {
@@ -110,6 +117,17 @@ ApplicationWindow {
                 Material.roundedScale: theme.radius
                 onClicked: {
                     backend.setMode("burn");
+                    backend.refreshAlbums();
+                }
+            }
+            Button {
+                objectName: "tabPlayer"
+                text: qsTr("Player")
+                highlighted: backend.mode === "player"
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                onClicked: {
+                    backend.setMode("player");
                     backend.refreshAlbums();
                 }
             }
@@ -589,6 +607,287 @@ ApplicationWindow {
                     }
                 }
             }
+
+            Item {
+                id: playerPanel
+                objectName: "playerPanel"
+                anchors.fill: parent
+                visible: backend.mode === "player"
+
+                Item {
+                    id: playerAlbumRow
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Album")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            id: playerAlbumsSelector
+                            objectName: "playerAlbumsSelector"
+                            Layout.fillWidth: true
+                            model: backend.albums
+                            onActivated: function(index) {
+                                if (index >= 0 && index < backend.albumDetails.length)
+                                    backend.setAlbumFolder(backend.albumDetails[index].path);
+                                else
+                                    backend.setAlbumFolder("");
+                            }
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "playerRefreshButton"
+                            text: qsTr("Refresh")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.refreshAlbums()
+                        }
+                    }
+                }
+
+                Item {
+                    id: playerControlsRow
+                    anchors.top: playerAlbumRow.bottom
+                    anchors.topMargin: 12
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 56
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            objectName: "playerShuffleButton"
+                            text: backend.playerShuffle ? qsTr("Shuffle on") : qsTr("Shuffle off")
+                            highlighted: backend.playerShuffle
+                            enabled: backend.playerTracks.length > 1
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.togglePlayerShuffle()
+                        }
+                        Button {
+                            objectName: "playerPreviousButton"
+                            text: qsTr("Previous")
+                            enabled: backend.playerTracks.length > 0 && backend.playerState !== "stopped"
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.previousTrack()
+                        }
+                        Button {
+                            objectName: "playerPlayPauseButton"
+                            text: backend.playerState === "playing" ? qsTr("Pause") : qsTr("Play")
+                            highlighted: true
+                            enabled: backend.playerTracks.length > 0
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.togglePlayPause()
+                        }
+                        Button {
+                            objectName: "playerStopButton"
+                            text: qsTr("Stop")
+                            enabled: backend.playerState !== "stopped"
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.stop()
+                        }
+                        Button {
+                            objectName: "playerNextButton"
+                            text: qsTr("Next")
+                            enabled: backend.playerTracks.length > 0 && backend.playerState !== "stopped"
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.nextTrack()
+                        }
+                        Button {
+                            objectName: "playerRepeatButton"
+                            text: backend.playerRepeat === "all" ? qsTr("Repeat: all")
+                                  : backend.playerRepeat === "one" ? qsTr("Repeat: one")
+                                  : qsTr("Repeat: off")
+                            highlighted: backend.playerRepeat !== "off"
+                            enabled: backend.playerTracks.length > 0
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.cyclePlayerRepeat()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+
+                Item {
+                    id: playerSeekRow
+                    anchors.top: playerControlsRow.bottom
+                    anchors.topMargin: 12
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 36
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: win.formatTime(backend.playerPosition)
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                            font.family: "monospace"
+                        }
+                        Slider {
+                            id: playerSeekSlider
+                            objectName: "playerSeek"
+                            Layout.fillWidth: true
+                            from: 0
+                            to: Math.max(backend.playerDuration, 1)
+                            stepSize: 0.01
+                            value: backend.playerPosition
+                            enabled: backend.playerDuration > 0 && backend.playerState !== "stopped"
+                            onMoved: backend.setPlayerPosition(value)
+                        }
+                        Label {
+                            text: win.formatTime(backend.playerDuration)
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                            font.family: "monospace"
+                        }
+                    }
+                }
+
+                Item {
+                    id: playerVolumeRow
+                    anchors.top: playerSeekRow.bottom
+                    anchors.topMargin: 10
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 36
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Volume")
+                            color: theme.colors.muted
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: 13
+                        }
+                        Slider {
+                            id: playerVolumeSlider
+                            objectName: "playerVolume"
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 1
+                            stepSize: 0.01
+                            value: backend.playerVolume
+                            onMoved: backend.setPlayerVolume(value)
+                        }
+                        Button {
+                            objectName: "playerMuteButton"
+                            text: backend.playerMuted ? qsTr("Unmute") : qsTr("Mute")
+                            highlighted: backend.playerMuted
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.togglePlayerMute()
+                        }
+                    }
+                }
+
+                Item {
+                    id: playerTracksArea
+                    anchors.top: playerVolumeRow.bottom
+                    anchors.topMargin: 10
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: backend.playerError !== "" ? playerErrorLabel.top : parent.bottom
+
+                    Label {
+                        id: playerTracksHeading
+                        text: qsTr("Tracks")
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                    }
+
+                    Label {
+                        objectName: "playerTracksEmpty"
+                        visible: backend.playerTracks.length === 0
+                        anchors.top: playerTracksHeading.bottom
+                        anchors.bottom: parent.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        text: backend.albumFolder === ""
+                              ? qsTr("No album selected")
+                              : qsTr("No audio tracks found in the album")
+                        color: theme.colors.muted
+                        font.pixelSize: 13
+                    }
+
+                    ListView {
+                        objectName: "playerTrackList"
+                        visible: backend.playerTracks.length > 0
+                        anchors.top: playerTracksHeading.bottom
+                        anchors.topMargin: 24
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        clip: true
+                        model: backend.playerTracks
+                        delegate: RowLayout {
+                            width: ListView.view ? ListView.view.width : 600
+                            height: 32
+                            spacing: 8
+                            Label {
+                                text: (index + 1).toString()
+                                width: 24
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: Text.AlignLeft
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                font.family: "monospace"
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: {
+                                    var parts = modelData.split("/");
+                                    var name = parts[parts.length - 1];
+                                    var dur = backend.durationFor(modelData);
+                                    return dur >= 0 ? name + "  (" + win.formatTime(dur) + ")" : name;
+                                }
+                                color: index === backend.playerIndex
+                                      ? theme.colors.accent
+                                      : theme.foreground
+                                font.pixelSize: 13
+                                font.family: "monospace"
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: Text.AlignLeft
+                            }
+                            Button {
+                                objectName: "playerTrackButton"
+                                text: index === backend.playerIndex && backend.playerState === "playing"
+                                      ? qsTr("Playing")
+                                      : qsTr("Play")
+                                highlighted: index === backend.playerIndex
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.goToTrack(index)
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    id: playerErrorLabel
+                    objectName: "playerErrorLabel"
+                    visible: backend.playerError !== ""
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    text: backend.playerError
+                    color: theme.colors.red
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+            }
         }
 
         Item {
@@ -680,6 +979,7 @@ ApplicationWindow {
                     { keys: "?", text: qsTr("Show or hide the shortcuts") },
                     { keys: "1", text: qsTr("Rip mode") },
                     { keys: "2", text: qsTr("Burn mode") },
+                    { keys: "3", text: qsTr("Player mode") },
                     { keys: "Q", text: qsTr("Quit") }
                 ]
                 Repeater {

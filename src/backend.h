@@ -12,6 +12,8 @@
 #include <QTemporaryDir>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QMediaPlayer>
+#include <QAudioOutput>
 
 // Backend state for MusicRip: scanning an audio CD (via cdparanoia), ripping
 // its tracks under ~/Music/<album>/ as FLAC or MP3, and burning a folder of
@@ -46,6 +48,16 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList metadataTracks READ metadataTracks NOTIFY metadataChanged)
     Q_PROPERTY(QStringList burnOrder READ burnOrder NOTIFY burnOrderChanged)     // the disk album's tracks in the selected burn order
     Q_PROPERTY(QStringList trackTitles READ trackTitles NOTIFY trackTitlesChanged)
+    Q_PROPERTY(QStringList playerTracks READ playerTracks NOTIFY playerTracksChanged)
+    Q_PROPERTY(int playerIndex READ playerIndex NOTIFY playerIndexChanged)
+    Q_PROPERTY(QString playerState READ playerState NOTIFY playerStateChanged)
+    Q_PROPERTY(qreal playerPosition READ playerPosition NOTIFY playerPositionChanged)
+    Q_PROPERTY(qreal playerDuration READ playerDuration NOTIFY playerDurationChanged)
+    Q_PROPERTY(qreal playerVolume READ playerVolume NOTIFY playerVolumeChanged)
+    Q_PROPERTY(bool playerMuted READ playerMuted NOTIFY playerMutedChanged)
+    Q_PROPERTY(bool playerShuffle READ playerShuffle NOTIFY playerShuffleChanged)
+    Q_PROPERTY(QString playerRepeat READ playerRepeat NOTIFY playerRepeatChanged)
+    Q_PROPERTY(QString playerError READ playerError NOTIFY playerErrorChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr,
@@ -54,7 +66,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.5.1",
+                     QString currentVersion = "0.6.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -85,6 +97,16 @@ public:
     QStringList burnOrder() const { return m_burnFiles; }
     Q_INVOKABLE double durationFor(const QString &path) const { return m_trackDurations.value(path, -1.0); }
     QStringList trackTitles() const { return m_trackTitles; }
+    QStringList playerTracks() const { return m_playerTracks; }
+    int playerIndex() const { return m_playerIndex; }
+    QString playerState() const { return m_playerState; }
+    qreal playerPosition() const { return m_playerPosition; }
+    qreal playerDuration() const { return m_playerDuration; }
+    qreal playerVolume() const { return m_playerVolume; }
+    bool playerMuted() const { return m_playerMuted; }
+    bool playerShuffle() const { return m_playerShuffle; }
+    QString playerRepeat() const { return m_playerRepeat; }
+    QString playerError() const { return m_playerError; }
     Q_INVOKABLE QString tocString() const;
 
     // Test-visible pure helpers so paths/filenames can be checked directly.
@@ -116,6 +138,18 @@ public:
     Q_INVOKABLE void skipMetadata();
     Q_INVOKABLE void checkUpdate();
     Q_INVOKABLE void startUpdate();
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void togglePlayPause();
+    Q_INVOKABLE void nextTrack();
+    Q_INVOKABLE void previousTrack();
+    Q_INVOKABLE void goToTrack(int index);
+    Q_INVOKABLE void setPlayerPosition(qreal seconds);
+    Q_INVOKABLE void setPlayerVolume(qreal volume);
+    Q_INVOKABLE void togglePlayerMute();
+    Q_INVOKABLE void togglePlayerShuffle();
+    Q_INVOKABLE void cyclePlayerRepeat();
 
     // Where the update runs. Tests point it at a fake clone; the app leaves
     // the default.
@@ -143,6 +177,16 @@ signals:
     void updateStateChanged();
     void updateFinished(bool success);
     void currentVersionChanged();
+    void playerTracksChanged();
+    void playerIndexChanged();
+    void playerStateChanged();
+    void playerPositionChanged();
+    void playerDurationChanged();
+    void playerVolumeChanged();
+    void playerMutedChanged();
+    void playerShuffleChanged();
+    void playerRepeatChanged();
+    void playerErrorChanged();
 
 private:
     void refreshDevicesValue();
@@ -168,6 +212,9 @@ private:
     void probeAlbumFiles();
     void startProbe(int generation);
     bool burnOrderMatches(const QStringList &natural) const;
+    void rebuildPlayerTracks();
+    void handleTrackEnd();
+    int shuffleTracks() const;
 
     QString m_musicFolder;
     QString m_ripCommand;
@@ -218,6 +265,20 @@ private:
     QNetworkAccessManager m_network;
     QNetworkReply *m_metadataReply = nullptr;
     int m_totalSectors = 0;        // lead-out sectors from the scan
+
+    // Media player: plays the selected album's tracks from the library
+    QMediaPlayer m_player;
+    QAudioOutput m_audioOutput;
+    QStringList m_playerTracks;
+    int m_playerIndex = -1;
+    QString m_playerState = "stopped"; // stopped | playing | paused
+    qreal m_playerPosition = 0.0;
+    qreal m_playerDuration = 0.0;
+    qreal m_playerVolume = 1.0;
+    bool m_playerMuted = false;
+    bool m_playerShuffle = false;
+    QString m_playerRepeat = "off";    // off | all | one
+    QString m_playerError;
 
 
     QTemporaryDir m_tmp;

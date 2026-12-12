@@ -68,5 +68,22 @@
   "Updated": "Updated",
   "Source folder %1 not found — update manually (see README)": "Source folder %1 not found — update manually (see README)",
   "Update failed — %1": "Update failed — %1",
-  "Update failed": "Update failed"
+  "Update failed": "Update failed",
+  "Mute": "Mute",
+  "Unmute": "Unmute",
+  "Next": "Next",
+  "Pause": "Pause",
+  "Play": "Play",
+  "Playing": "Playing",
+  "Player": "Player",
+  "Player mode": "Player mode",
+  "Previous": "Previous",
+  "Repeat: all": "Repeat: all",
+  "Repeat: off": "Repeat: off",
+  "Repeat: one": "Repeat: one",
+  "Shuffle off": "Shuffle off",
+  "Shuffle on": "Shuffle on",
+  "Stop": "Stop",
+  "Tracks": "Tracks",
+  "Volume": "Volume"
 }
