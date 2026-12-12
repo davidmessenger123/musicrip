@@ -819,6 +819,88 @@ private slots:
         QVERIFY(backend.statusText().contains(QStringLiteral("scsidev")));
     }
 
+    void burnFailureSurfacesTheWarningLineWhenThereIsNoWodimLine() {
+        // wodim versions that print only a "Warning:" line (no "wodim:" line)
+        // must still surface the reason — after stripping the "Warning:" prefix.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"Warning: Cannot read drive buffer\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
+        QVERIFY(!backend.statusText().contains(QStringLiteral("Warning:")));
+    }
+
+    void burnFailureSurfacesTheWarningLineOverTheHeaderLines() {
+        // The scsidev/devname header lines carry no reason, so a "Warning:"
+        // line behind them must still be what surfaces.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"scsidev: '/dev/sr0'\"\n"
+            "echo \"devname: '/dev/sr0'\"\n"
+            "echo \"Warning: Cannot read drive buffer\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
+        QVERIFY(!backend.statusText().contains(QStringLiteral("scsidev")));
+    }
+
+    void burnWodimLineWinsOverWarningLine() {
+        // When wodim prints both, its own line is the reason and the warning
+        // line is noise around it.
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"Warning: Open by 'devname' is unintentional and not supported.\"\n"
+            "echo \"Warning: Cannot read drive buffer\"\n"
+            "echo \"wodim: No such file or directory. Cannot open '/dev/sr0'.\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cannot open '/dev/sr0'")));
+        QVERIFY(!backend.statusText().contains(QStringLiteral("Cannot read drive buffer")));
+    }
+
     void burnFailureSurfacesTheToolOutput() {
         QTemporaryDir dir;
         const QString device = dir.path() + "/fake-device";
