@@ -12,6 +12,7 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QSignalSpy>
 
 #include "backend.h"
 #include "theme.h"
@@ -760,6 +761,180 @@ private slots:
         QCOMPARE(backend.burnSpeed(), QString("16x"));
         backend.setBurnSpeed(QStringLiteral("auto"));
         QCOMPARE(backend.burnSpeed(), QString("auto"));
+    }
+
+    void burnFailureSurfacesTheToolOutput() {
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString burn = writeFake(dir.path(), "wodim",
+            "echo \"wodim: write failed: Input/output error\"\n"
+            "exit 1\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"\n"
+            "echo \"converted\" > \"$out\"\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Input/output error")));
+    }
+
+    void burnConversionFailureSurfacesTheToolOutput() {
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "echo \"ffmpeg: cannot open input file: no such file\"\n"
+            "exit 1\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, "wodim");
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("could not convert track 1")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("cannot open input file")));
+    }
+
+    void burnOrderIsUserChosenAndChangesOnReorder() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        write(album + "/track-02.mp3", "x");
+        write(album + "/track-03.flac", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+        const QStringList natural = backend.burnOrder();
+        QCOMPARE(natural.size(), 3);
+        QCOMPARE(natural.at(0), album + "/track-01.flac");
+
+        QSignalSpy spy(&backend, &Backend::burnOrderChanged);
+        backend.moveBurnTrack(0, 2);       // move track-01 to the end
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(backend.burnOrder(), (QStringList{
+            album + "/track-02.mp3", album + "/track-03.flac", album + "/track-01.flac"
+        }));
+        backend.moveBurnTrack(0, 1);       // move track-02 between track-03 and track-01
+        QCOMPARE(backend.burnOrder(), (QStringList{
+            album + "/track-03.flac", album + "/track-02.mp3", album + "/track-01.flac"
+        }));
+
+        // Bounds violations are ignored: the order must stay put.
+        backend.moveBurnTrack(0, 5);
+        QCOMPARE(backend.burnOrder(), (QStringList{
+            album + "/track-03.flac", album + "/track-02.mp3", album + "/track-01.flac"
+        }));
+        backend.moveBurnTrack(2, 2);
+        QCOMPARE(backend.burnOrder().size(), 3);
+    }
+
+    void burnOrderIsBurnedInTheChosenOrder() {
+        QTemporaryDir dir;
+        const QString device = dir.path() + "/fake-device";
+        write(device, "drive");
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        write(album + "/track-02.mp3", "x");
+        const QString log = dir.path() + "/converted.log";
+        const QString burn = writeFake(dir.path(), "wodim",
+            "exit 0\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in\n"
+            "    *.flac|*.mp3) echo \"$a\" >> \""
+            + log +
+            "\";;\n"
+            "  esac\n"
+            "done\n"
+            "echo \"converted\" > \"${@: -1}\"\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", ffmpeg, burn);
+        backend.setDevice(device);
+        backend.setAlbumFolder(album);
+        backend.moveBurnTrack(0, 1);       // swap the two tracks
+        backend.startBurn();
+        QTRY_COMPARE(backend.status(), QString("done"));
+
+        QFile logFile(log);
+        QVERIFY(logFile.open(QIODevice::ReadOnly));
+        QStringList lines;
+        for (const QString &line : QString::fromUtf8(logFile.readAll()).split('\n')) {
+            if (!line.trimmed().isEmpty())
+                lines << line.trimmed();
+        }
+        QCOMPARE(lines.size(), 2);
+        QCOMPARE(lines.at(0), album + "/track-02.mp3");
+        QCOMPARE(lines.at(1), album + "/track-01.flac");
+    }
+
+    void durationForReportsPerTrackDurations() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        write(album + "/track-02.mp3", "x");
+        const QString ffprobe = writeFake(dir.path(), "ffprobe",
+            "file=\"${@: -1}\"\n"
+            "case \"$file\" in\n"
+            "  *track-01*) printf 'duration=100.5\\n';;\n"
+            "  *track-02*) printf 'duration=250.5\\n';;\n"
+            "  *) printf 'duration=50.0\\n';;\n"
+            "esac\n"
+            "exit 0\n");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", ffprobe);
+        backend.setAlbumFolder(album);
+        QTRY_COMPARE(backend.albumDuration(), 351.0);
+        QCOMPARE(backend.durationFor(album + "/track-01.flac"), 100.5);
+        QCOMPARE(backend.durationFor(album + "/track-02.mp3"), 250.5);
+        QCOMPARE(backend.durationFor(album + "/missing.flac"), -1.0);
+    }
+
+    void burnOrderIsNaturalEvenAfterAnAlbumChange() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        QDir().mkpath(music + "/First");
+        write(music + "/First/track-01.flac", "x");
+        write(music + "/First/track-02.flac", "x");
+        QDir().mkpath(music + "/Second");
+        write(music + "/Second/track-10.flac", "x");
+
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(music + "/First");
+        backend.moveBurnTrack(0, 1);
+        backend.setAlbumFolder(music + "/Second");
+        QCOMPARE(backend.burnOrder(), (QStringList{music + "/Second/track-10.flac"}));
+    }
+
+    void burnOrderSurvivesStartBurnFailure() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.flac", "x");
+        write(album + "/track-02.mp3", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+        // Probe never runs (no ffprobe); the user's order must still be what startBurn validates.
+        backend.moveBurnTrack(0, 1);
+        QCOMPARE(backend.burnOrder(), (QStringList{album + "/track-02.mp3", album + "/track-01.flac"}));
+        backend.startBurn();
+        QCOMPARE(backend.status(), QString("error"));   // no CD drive
+        QCOMPARE(backend.statusText(), QString("No CD drive found — connect one"));
+        QCOMPARE(backend.burnOrder(), (QStringList{album + "/track-02.mp3", album + "/track-01.flac"}));
     }
 
     void updateVersionComparison() {

@@ -58,5 +58,8 @@
   "Speed": "Speed",
   "Checking the disk…": "Checking the disk…",
   "fits on a CD": "fits on a CD",
-  "too big for one CD": "too big for one CD"
+  "too big for one CD": "too big for one CD",
+  "Tracks to burn": "Tracks to burn",
+  "Burn failed: %1": "Burn failed: %1",
+  "Burn failed: could not convert track %1 — %2": "Burn failed: could not convert track %1 — %2"
 }

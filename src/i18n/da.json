@@ -58,5 +58,8 @@
   "Speed": "Hastighed",
   "Checking the disk…": "Tjekker disken…",
   "fits on a CD": "Passer på en CD",
-  "too big for one CD": "For stor til en CD"
+  "too big for one CD": "For stor til en CD",
+  "Tracks to burn": "Spor til brænding",
+  "Burn failed: %1": "Brænding fejlede: %1",
+  "Burn failed: could not convert track %1 — %2": "Brænding fejlede: kunne ikke konvertere spor %1 — %2"
 }

@@ -482,6 +482,100 @@ ApplicationWindow {
                         }
                     }
                 }
+
+                Item {
+                    id: burnTracksArea
+                    objectName: "burnTracks"
+                    anchors.top: burnActionRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: 10
+
+                    Label {
+                        id: burnTracksHeading
+                        objectName: "burnTracksHeading"
+                        text: qsTr("Tracks to burn")
+                        color: theme.colors.muted
+                        font.pixelSize: 12
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                    }
+
+                    Label {
+                        objectName: "burnTracksEmpty"
+                        visible: backend.burnOrder.length === 0
+                        anchors.top: burnTracksHeading.bottom
+                        anchors.topMargin: 8
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        text: backend.albumFolder === ""
+                              ? qsTr("No album selected")
+                              : qsTr("No audio tracks found in the album")
+                        color: theme.colors.muted
+                        font.pixelSize: 13
+                    }
+
+                    ListView {
+                        objectName: "burnTrackList"
+                        visible: backend.burnOrder.length > 0
+                        anchors.top: burnTracksHeading.bottom
+                        anchors.topMargin: 24
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        clip: true
+                        model: backend.burnOrder
+                        delegate: RowLayout {
+                            width: ListView.view ? ListView.view.width : 600
+                            height: 34
+                            spacing: 8
+                            Label {
+                                text: (index + 1).toString()
+                                width: 24
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: Text.AlignLeft
+                                color: theme.colors.muted
+                                font.pixelSize: 12
+                                font.family: "monospace"
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: {
+                                    var parts = modelData.split("/");
+                                    var name = parts[parts.length - 1];
+                                    var dur = backend.durationFor(modelData);
+                                    return dur >= 0 ? name + "  (" + win.formatTime(dur) + ")" : name;
+                                }
+                                color: theme.foreground
+                                font.pixelSize: 13
+                                font.family: "monospace"
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: Text.AlignLeft
+                            }
+                            Button {
+                                objectName: "burnTrackUp"
+                                text: "▲"
+                                width: 34
+                                height: 26
+                                enabled: index >= 0 && index > 0 && !win.busy
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.moveBurnTrack(index, index - 1)
+                            }
+                            Button {
+                                objectName: "burnTrackDown"
+                                text: "▼"
+                                width: 34
+                                height: 26
+                                enabled: index >= 0 && index < backend.burnOrder.length - 1 && !win.busy
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.moveBurnTrack(index, index + 1)
+                            }
+                        }
+                    }
+                }
             }
         }
 

@@ -5,6 +5,7 @@
 #include <QVariantMap>
 #include <QList>
 #include <QPair>
+#include <QMap>
 #include <functional>
 #include <QObject>
 #include <QProcess>
@@ -42,6 +43,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString metadataAlbum READ metadataAlbum NOTIFY metadataChanged)
     Q_PROPERTY(QString metadataArtist READ metadataArtist NOTIFY metadataChanged)
     Q_PROPERTY(QStringList metadataTracks READ metadataTracks NOTIFY metadataChanged)
+    Q_PROPERTY(QStringList burnOrder READ burnOrder NOTIFY burnOrderChanged)     // the disk album's tracks in the selected burn order
     Q_PROPERTY(QStringList trackTitles READ trackTitles NOTIFY trackTitlesChanged)
 
 public:
@@ -51,7 +53,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.2.0",
+                     QString currentVersion = "0.3.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -78,6 +80,8 @@ public:
     QString metadataAlbum() const { return m_metadataAlbum; }
     QString metadataArtist() const { return m_metadataArtist; }
     QStringList metadataTracks() const { return m_metadataTracks; }
+    QStringList burnOrder() const { return m_burnFiles; }
+    Q_INVOKABLE double durationFor(const QString &path) const { return m_trackDurations.value(path, -1.0); }
     QStringList trackTitles() const { return m_trackTitles; }
     Q_INVOKABLE QString tocString() const;
 
@@ -100,6 +104,7 @@ public:
     Q_INVOKABLE void startRip();
     Q_INVOKABLE void refreshAlbums();
     Q_INVOKABLE void setAlbumFolder(QString path);
+    Q_INVOKABLE void moveBurnTrack(int from, int to);
     Q_INVOKABLE void setBurnSpeed(QString speed);
     Q_INVOKABLE void startBurn();
     Q_INVOKABLE void cancelJob();
@@ -127,6 +132,8 @@ signals:
     void progressChanged();
     void metadataChanged();
     void trackTitlesChanged();
+    void burnOrderChanged();
+    void trackDurationsChanged();
     void updateStateChanged();
 
 private:
@@ -152,6 +159,7 @@ private:
     void resetDuration();
     void probeAlbumFiles();
     void startProbe(int generation);
+    bool burnOrderMatches(const QStringList &natural) const;
 
     QString m_musicFolder;
     QString m_ripCommand;
@@ -190,6 +198,7 @@ private:
     bool m_probeFailed = false;
     int m_probeGeneration = 0;
     int m_burnTotal = 0;
+    QMap<QString, double> m_trackDurations;   // per-track durations by path, from the disk-fit probe
 
     // Metadata (MusicBrainz) state
     QString m_artistName;          // applied artist for the current track set
@@ -204,7 +213,7 @@ private:
 
 
     QTemporaryDir m_tmp;
-    QList<QString> m_burnFiles;
+    QStringList m_burnFiles;
     QList<QString> m_outputFiles;
     QProcess m_process;
     std::function<void(int exitCode, const QString &output)> m_onDone;

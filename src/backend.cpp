@@ -531,6 +531,7 @@ void Backend::refreshAlbums() {
     if (folderChanged)
         emit albumFolderChanged();
     emit albumsChanged();
+    emit burnOrderChanged();
 }
 
 void Backend::setAlbumFolder(QString path) {
@@ -549,6 +550,7 @@ void Backend::setAlbumFolder(QString path) {
     m_burnFiles = audioTracks(folder);
     probeAlbumFiles();
     emit albumFolderChanged();
+    emit burnOrderChanged();
 }
 
 QString Backend::albumFit() const {
@@ -573,13 +575,15 @@ void Backend::resetDuration() {
     m_probeIndex = 0;
     m_probeTotal = 0.0;
     m_probeFailed = false;
+    m_trackDurations.clear();
     m_albumDuration = -1.0;
     emit albumDurationChanged();
+    emit trackDurationsChanged();
 }
 
 void Backend::probeAlbumFiles() {
     resetDuration();
-    m_probeFiles = m_burnFiles;
+    m_probeFiles = audioTracks(m_albumFolder);
     if (m_probeFiles.isEmpty()) {
         // Nothing to check — treat the total as 0 seconds (fits trivially).
         m_albumDuration = 0.0;
@@ -621,6 +625,8 @@ void Backend::startProbe(int generation) {
                     const qreal seconds = value.toDouble(&ok);
                     if (ok) {
                         m_probeTotal += seconds;
+                        m_trackDurations.insert(m_probeFiles.at(m_probeIndex), seconds);
+                        emit trackDurationsChanged();
                     } else {
                         m_probeFailed = true;
                     }
@@ -638,6 +644,31 @@ void Backend::startProbe(int generation) {
     });
 }
 
+bool Backend::burnOrderMatches(const QStringList &natural) const {
+    if (m_burnFiles.size() != natural.size())
+        return false;
+    QStringList a = m_burnFiles;
+    QStringList b = natural;
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    return a == b;
+}
+
+void Backend::moveBurnTrack(int from, int to) {
+    if (m_status == QLatin1String("burning"))
+        return;
+    if (m_albumFolder.isEmpty())
+        return;
+    QStringList natural = audioTracks(m_albumFolder);
+    if (!burnOrderMatches(natural))
+        m_burnFiles = natural;
+    if (from < 0 || to < 0 || from >= m_burnFiles.size() || to >= m_burnFiles.size() || from == to)
+        return;
+    const QString entry = m_burnFiles.takeAt(from);
+    m_burnFiles.insert(to, entry);
+    emit burnOrderChanged();
+}
+
 void Backend::startBurn() {
     if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
         return;
@@ -645,10 +676,15 @@ void Backend::startBurn() {
         fail(tr("No album selected"));
         return;
     }
-    m_burnFiles = audioTracks(m_albumFolder);
-    if (m_burnFiles.isEmpty()) {
+    const QStringList natural = audioTracks(m_albumFolder);
+    if (natural.isEmpty()) {
         fail(tr("No audio tracks found in the album"));
         return;
+    }
+    // Keep the user's chosen order if it still covers the same tracks; otherwise reset to natural.
+    if (!burnOrderMatches(natural)) {
+        m_burnFiles = natural;
+        emit burnOrderChanged();
     }
     if (m_device.isEmpty() || !QFile::exists(m_device)) {
         fail(tr("No CD drive found — connect one"));
@@ -678,9 +714,11 @@ void Backend::startBurnStep(int index) {
                 "-c:a", "pcm_s16le", "-ac", "2", "-ar", "44100", "-f", "wav", out},
                [this, index, out](int exitCode, const QString &output) {
                    if (m_cancel) return;
-                   (void)output;
                    if (exitCode != 0 || !QFile::exists(out)) {
-                       fail(tr("Burn failed: could not convert track %1").arg(index + 1));
+                       const QString reason = output.trimmed().split('\n').value(0).trimmed().left(160);
+                       fail(reason.isEmpty()
+                            ? tr("Burn failed: could not convert track %1").arg(index + 1)
+                            : tr("Burn failed: could not convert track %1 — %2").arg(index + 1).arg(reason));
                        return;
                    }
                    m_outputFiles << out;
@@ -700,9 +738,11 @@ void Backend::burnMusic() {
     args << m_outputFiles;
     runProcess(m_burnCommand, args, [this](int exitCode, const QString &output) {
         if (m_cancel) return;
-        (void)output;
         if (exitCode != 0) {
-            fail(tr("Burn failed — the CD did not write"));
+            const QString reason = output.trimmed().split('\n').value(0).trimmed().left(160);
+            fail(reason.isEmpty()
+                 ? tr("Burn failed — the CD did not write")
+                 : tr("Burn failed: %1").arg(reason));
             return;
         }
         finishBurn();
