@@ -7,7 +7,6 @@
   "Scan failed: %1": "Scan failed: %1",
   "Scan the CD first": "Scan the CD first",
   "Album name is required": "Album name is required",
-  "Music/%1 already exists — choose another album name": "Music/%1 already exists — choose another album name",
   "Could not create a temp folder": "Could not create a temp folder",
   "Rip failed: track %1 aborted": "Rip failed: track %1 aborted",
   "Rip failed: could not encode track %1": "Rip failed: could not encode track %1",
@@ -85,5 +84,13 @@
   "Shuffle on": "Shuffle on",
   "Stop": "Stop",
   "Tracks": "Tracks",
-  "Volume": "Volume"
+  "Volume": "Volume",
+  "Choose where to rip to": "Choose where to rip to",
+  "Where to rip to": "Where to rip to",
+  "Browse": "Browse",
+  "MP3 quality": "MP3 quality",
+  "High": "High",
+  "Standard": "Standard",
+  "Low": "Low",
+  "%1 already exists — choose another album name": "%1 already exists — choose another album name"
 }

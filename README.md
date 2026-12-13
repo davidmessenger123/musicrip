@@ -6,7 +6,7 @@ Rip CDs to FLAC or MP3, and burn an album to a blank CD in proper Audio CD forma
 
 Two modes, one window:
 
-- **Rip** — scans the CD, picks FLAC or MP3, and saves the tracks under `<music folder>/<artist>/<album>/`. Track names are `track-XX - <title>.<ext>` when the album has titles (see below), otherwise `track-XX.<ext>`.
+- **Rip** — scans the CD, picks FLAC or MP3 (with a High/Standard/Low MP3 quality selector), and saves the tracks under `<output folder>/<artist>/<album>/` — the output folder defaults to `~/Music` and can be changed in the row above the format buttons. Track names are `track-XX - <title>.<ext>` when the album has titles (see below), otherwise `track-XX.<ext>`.
 - **Burn** — picks an album folder, converts its tracks to stereo 44.1 kHz audio, and writes an Audio CD (via `wodim`) that plays in older stereos.
 
 FLAC and MP3 use `ffmpeg`; ripping reads the disc with `cdparanoia`. Both modes refuse to overwrite an existing album folder.

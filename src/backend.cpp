@@ -99,6 +99,7 @@ Backend::~Backend() {
 Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QString ffmpegCommand, QString burnCommand, QString ffprobeCommand, QString currentVersion, QString updateRepo)
     : QObject(parent),
       m_musicFolder(musicFolder),
+      m_outputFolder(musicFolder),
       m_ripCommand(ripCommand),
       m_ffmpegCommand(ffmpegCommand),
       m_burnCommand(burnCommand),
@@ -377,6 +378,21 @@ void Backend::setFormat(QString format) {
     emit formatChanged();
 }
 
+void Backend::setOutputFolder(QString path) {
+    const QString cleaned = QDir::cleanPath(path.trimmed());
+    if (cleaned.isEmpty()) return;
+    if (m_outputFolder == cleaned) return;
+    m_outputFolder = cleaned;
+    emit outputFolderChanged();
+}
+
+void Backend::setMp3Quality(QString quality) {
+    if (quality != "high" && quality != "standard" && quality != "low") return;
+    if (m_mp3Quality == quality) return;
+    m_mp3Quality = quality;
+    emit mp3QualityChanged();
+}
+
 void Backend::setProgress(qreal value) {
     const qreal clamped = std::clamp(value, 0.0, 1.0);
     if (m_progress == clamped) return;
@@ -511,9 +527,9 @@ void Backend::startRip() {
     }
 
     const QString safe = sanitizeName(m_albumName);
-    const QString folder = albumFolderPath(m_musicFolder, m_artistName, m_albumName);
+    const QString folder = albumFolderPath(m_outputFolder, m_artistName, m_albumName);
     if (QDir(folder).exists() && !QDir(folder).isEmpty()) {
-        fail(tr("Music/%1 already exists — choose another album name").arg(albumFolderPath("", m_artistName, m_albumName)));
+        fail(tr("%1 already exists — choose another album name").arg(folder));
         return;
     }
 
@@ -556,8 +572,13 @@ void Backend::convertTrack(int index, const QString &in) {
     const QString out = m_tmp.path() + QLatin1Char('/') +
                         trackFileName(index, title, m_format);
     QStringList args{"-nostdin", "-hide_banner", "-loglevel", "error", "-i", in};
-    if (m_format == "mp3")
-        args << "-c:a" << "libmp3lame" << "-q:a" << "2";
+    if (m_format == "mp3") {
+        // -q:a 0 is highest quality, 4 is lowest (libmp3lame VBR).
+        const QString quality = m_mp3Quality == "high" ? "0"
+                              : m_mp3Quality == "low" ? "4"
+                              : "2";
+        args << "-c:a" << "libmp3lame" << "-q:a" << quality;
+    }
     else
         args << "-c:a" << "flac";
     args << out;

@@ -458,6 +458,82 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void windowShowsMp3QualityRowWhenMp3IsChosen() {
+        // The quality row appears only with MP3 selected and drives the backend,
+        // not on its own: the page is the source of truth.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setDevice(QString());
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *qualityRow = item(window->contentItem(), "mp3QualityRow");
+        QVERIFY(qualityRow);
+        QVERIFY(!qualityRow->property("visible").toBool());
+
+        QVERIFY(item(window->contentItem(), "formatMp3"));
+        backend.setFormat("mp3");
+        QTRY_COMPARE(backend.format(), QString("mp3"));
+        QTRY_VERIFY(qualityRow->property("visible").toBool());
+
+        auto *qualityPicker = item(window->contentItem(), "mp3Quality");
+        QVERIFY(qualityPicker);
+        // The dropdown shows the backend's choice, and follows it back.
+        QTRY_COMPARE(qualityPicker->property("currentIndex").toInt(), 1);
+        backend.setMp3Quality("low");
+        QTRY_COMPARE(qualityPicker->property("currentIndex").toInt(), 2);
+        backend.setMp3Quality("high");
+        QTRY_COMPARE(qualityPicker->property("currentIndex").toInt(), 0);
+
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowBrowseDialogFollowsTheOutputFolder() {
+        // The folder dialog starts where the user is choosing, following backend.outputFolder.
+        QTemporaryDir dir;
+        const QString ripFolder = dir.path() + "/rips";
+        QDir().mkpath(ripFolder);
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setDevice(QString());
+        backend.setOutputFolder(ripFolder);
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *dialog = window->findChild<QObject *>("outputFolderDialog");
+        QVERIFY(dialog);
+        const QUrl current = dialog->property("currentFolder").value<QUrl>();
+        QVERIFY(current.toString().contains(ripFolder));
+
+        // Setting the folder in the field moves the dialog start with it.
+        backend.setOutputFolder(dir.path() + "/elsewhere");
+        QTRY_VERIFY(dialog->property("currentFolder")
+                    .value<QUrl>().toString().contains(dir.path() + "/elsewhere"));
+
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowShowsMetadataPanelAfterScan() {
         QTemporaryDir dir;
         const QString toc = dir.path() + "/toc.txt";
@@ -613,6 +689,117 @@ private slots:
         backend.startRip();
         QCOMPARE(backend.status(), QString("error"));
         QVERIFY(backend.statusText().contains(QStringLiteral("already exists")));
+    }
+
+    void outputFolderDefaultsToMusicFolder() {
+        QTemporaryDir dir;
+        const QString toc = dir.path() + "/toc.txt";
+        write(toc, " 1. 19497 [04:19.72] 0 [00:00.00] OK no 2\n");
+        const QString ripping = writeFake(dir.path(), "cdparanoia",
+            "if [ \"$1\" = \"-Q\" ]; then cat \"" + toc + "\"; exit 0; fi\n"
+            "out=\"$5\"\n"
+            "mkdir -p \"$(dirname \"$out\")\"\n"
+            "echo \"track $4\" > \"$out\"\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"; echo \"encoded\" > \"$out\"; exit 0\n");
+
+        Backend backend(nullptr, dir.path(), ripping, ffmpeg, "wodim");
+        QCOMPARE(backend.outputFolder(), dir.path());
+        backend.setDevice("/dev/fake");
+        backend.scan();
+        QTRY_COMPARE(backend.status(), QString("scanned"));
+        backend.setAlbumName("album");
+        backend.startRip();
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(QFile::exists(dir.path() + "/album/track-01.flac"));
+    }
+
+    void ripUsesTheConfiguredOutputFolder() {
+        QTemporaryDir dir;
+        const QString ripFolder = dir.path() + "/rips";
+        QDir().mkpath(ripFolder);
+        const QString toc = dir.path() + "/toc.txt";
+        write(toc, " 1. 19497 [04:19.72] 0 [00:00.00] OK no 2\n");
+        const QString ripping = writeFake(dir.path(), "cdparanoia",
+            "if [ \"$1\" = \"-Q\" ]; then cat \"" + toc + "\"; exit 0; fi\n"
+            "out=\"$5\"\n"
+            "mkdir -p \"$(dirname \"$out\")\"\n"
+            "echo \"track $4\" > \"$out\"\n");
+        const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+            "out=\"${@: -1}\"; echo \"encoded\" > \"$out\"; exit 0\n");
+
+        Backend backend(nullptr, dir.path(), ripping, ffmpeg, "wodim");
+        backend.setDevice("/dev/fake");
+        backend.setOutputFolder(ripFolder);
+        QCOMPARE(backend.outputFolder(), QDir::cleanPath(ripFolder));
+        backend.scan();
+        QTRY_COMPARE(backend.status(), QString("scanned"));
+        backend.setAlbumName("album");
+        backend.startRip();
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(QFile::exists(ripFolder + "/album/track-01.flac"));
+        QVERIFY(QDir(dir.path()).entryList({"album"}, QDir::Dirs).isEmpty());
+    }
+
+    void outputFolderRejectsEmptyAndUnchangedPaths() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path(), "cdparanoia", "ffmpeg", "wodim");
+        backend.setOutputFolder(dir.path() + "/elsewhere");
+        QCOMPARE(backend.outputFolder(), QDir::cleanPath(dir.path() + "/elsewhere"));
+        backend.setOutputFolder(backend.outputFolder());
+        QCOMPARE(backend.outputFolder(), QDir::cleanPath(dir.path() + "/elsewhere"));
+        backend.setOutputFolder("   ");
+        QCOMPARE(backend.outputFolder(), QDir::cleanPath(dir.path() + "/elsewhere"));
+    }
+
+    void mp3QualityRejectsValuesItDoesNotKnow() {
+        Backend backend(nullptr, "music", "cdparanoia", "ffmpeg", "wodim");
+        QVERIFY(backend.mp3Quality() == QString("standard"));
+        backend.setMp3Quality("ludicrous");
+        QVERIFY(backend.mp3Quality() == QString("standard"));
+        backend.setMp3Quality("low");
+        QCOMPARE(backend.mp3Quality(), QString("low"));
+        backend.setMp3Quality("low");
+        QCOMPARE(backend.mp3Quality(), QString("low"));
+    }
+
+    void mp3QualityChoosesTheLameEncodingLevel() {
+        struct { const char *quality; const char *level; } cases[] = {
+            {"high", "0"}, {"standard", "2"}, {"low", "4"},
+        };
+        for (const auto &row : cases) {
+            QTemporaryDir dir;
+            const QString toc = dir.path() + "/toc.txt";
+            write(toc, " 1. 19497 [04:19.72] 0 [00:00.00] OK no 2\n");
+            const QString ripping = writeFake(dir.path(), "cdparanoia",
+                "if [ \"$1\" = \"-Q\" ]; then cat \"" + toc + "\"; exit 0; fi\n"
+                "out=\"$5\"\n"
+                "mkdir -p \"$(dirname \"$out\")\"\n"
+                "echo \"track $4\" > \"$out\"\n");
+            const QString ffmpeg = writeFake(dir.path(), "ffmpeg",
+                "echo \"$*\" > \"" + dir.path() + "/args.txt\"\n"
+                "out=\"${@: -1}\"\n"
+                "echo \"encoded\" > \"$out\"\n"
+                "exit 0\n");
+
+            Backend backend(nullptr, dir.path(), ripping, ffmpeg, "wodim");
+            backend.setDevice("/dev/fake");
+            backend.setFormat("mp3");
+            backend.setMp3Quality(row.quality);
+            backend.scan();
+            QTRY_COMPARE(backend.status(), QString("scanned"));
+            backend.setAlbumName("album");
+            backend.startRip();
+            QTRY_COMPARE(backend.status(), QString("done"));
+
+            QFile argsFile(dir.path() + "/args.txt");
+            QVERIFY(argsFile.open(QIODevice::ReadOnly));
+            const QString args = QString::fromUtf8(argsFile.readAll());
+            QVERIFY2(args.contains(QStringLiteral("-q:a ") + QString(row.level)),
+                     qPrintable(QStringLiteral("quality %1 should map to -q:a %2 — args were: %3")
+                         .arg(QString(row.quality)).arg(QString(row.level)).arg(args)));
+            QVERIFY(QFile::exists(dir.path() + "/album/track-01.mp3"));
+        }
     }
 
     void ripReportsAMissingAlbumName() {

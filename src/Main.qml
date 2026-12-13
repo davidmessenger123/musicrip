@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Dialogs
 
 ApplicationWindow {
     id: win
@@ -215,8 +216,43 @@ ApplicationWindow {
                 }
 
                 Item {
-                    id: formatRow
+                    id: outputFolderRow
                     anchors.top: albumRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Where to rip to")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        TextField {
+                            id: outputFolderField
+                            objectName: "outputFolder"
+                            Layout.fillWidth: true
+                            text: backend.outputFolder
+                            onTextChanged: backend.setOutputFolder(text)
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "browseButton"
+                            text: qsTr("Browse")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: outputFolderDialog.open()
+                        }
+                    }
+                }
+
+                Item {
+                    id: formatRow
+                    anchors.top: outputFolderRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.topMargin: 14
@@ -267,9 +303,47 @@ ApplicationWindow {
                 }
 
                 Item {
+                    id: mp3QualityRow
+                    objectName: "mp3QualityRow"
+                    anchors.top: formatRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.topMargin: 14
+                    height: backend.format === "mp3" ? 48 : 0
+                    clip: true
+                    visible: height > 0
+                    property var qualityLabels: [qsTr("High"), qsTr("Standard"), qsTr("Low")]
+                    property var qualityValues: ["high", "standard", "low"]
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("MP3 quality")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            id: mp3QualitySelector
+                            objectName: "mp3Quality"
+                            Layout.fillWidth: true
+                            model: mp3QualityRow.qualityLabels
+                            currentIndex: mp3QualityRow.qualityValues.indexOf(backend.mp3Quality)
+                            enabled: !win.busy
+                            onActivated: function(index) {
+                                if (index >= 0 && index < mp3QualityRow.qualityValues.length)
+                                    backend.setMp3Quality(mp3QualityRow.qualityValues[index]);
+                            }
+                            Material.roundedScale: theme.radius
+                        }
+                    }
+                }
+
+                Item {
                     id: metadataPanel
                     objectName: "metadataPanel"
-                    anchors.top: formatRow.bottom
+                    anchors.top: mp3QualityRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.topMargin: 12
@@ -321,6 +395,14 @@ ApplicationWindow {
                             onClicked: backend.skipMetadata()
                         }
                     }
+                }
+
+                FolderDialog {
+                    id: outputFolderDialog
+                    objectName: "outputFolderDialog"
+                    title: qsTr("Choose where to rip to")
+                    currentFolder: Qt.resolvedUrl("file://" + backend.outputFolder)
+                    onAccepted: backend.setOutputFolder(String(selectedFolder).replace("file://", ""))
                 }
 
                 ListView {

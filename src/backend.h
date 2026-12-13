@@ -26,6 +26,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString device READ device NOTIFY deviceChanged)            // e.g. /dev/sr0
     Q_PROPERTY(QString albumName READ albumName NOTIFY albumNameChanged)
     Q_PROPERTY(QString format READ format NOTIFY formatChanged)            // "flac" | "mp3"
+    Q_PROPERTY(QString outputFolder READ outputFolder NOTIFY outputFolderChanged)   // folder ripped tracks are saved under
+    Q_PROPERTY(QString mp3Quality READ mp3Quality NOTIFY mp3QualityChanged)         // "high" | "standard" | "low"
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)            // idle|scanning|scanned|ripping|done|error|burning|burnDone
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QList<QVariant> tracks READ tracks NOTIFY tracksChanged)      // {number: int, seconds: double}
@@ -66,13 +68,15 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.6.2",
+                     QString currentVersion = "0.7.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
     QString device() const { return m_device; }
     QString albumName() const { return m_albumName; }
     QString format() const { return m_format; }
+    QString outputFolder() const { return m_outputFolder; }
+    QString mp3Quality() const { return m_mp3Quality; }
     QString status() const { return m_status; }
     QString statusText() const { return m_statusText; }
     QList<QVariant> tracks() const { return m_tracks; }
@@ -124,6 +128,8 @@ public:
     Q_INVOKABLE void setDevice(QString device);
     Q_INVOKABLE void setAlbumName(QString name);
     Q_INVOKABLE void setFormat(QString format);
+    Q_INVOKABLE void setOutputFolder(QString path);
+    Q_INVOKABLE void setMp3Quality(QString quality);
     Q_INVOKABLE void scan();
     Q_INVOKABLE void startRip();
     Q_INVOKABLE void refreshAlbums();
@@ -160,6 +166,8 @@ signals:
     void deviceChanged();
     void albumNameChanged();
     void formatChanged();
+    void outputFolderChanged();
+    void mp3QualityChanged();
     void statusChanged();
     void statusTextChanged();
     void tracksChanged();
@@ -233,6 +241,8 @@ private:
     QString m_device;
     QString m_albumName;
     QString m_format = "flac";
+    QString m_outputFolder;
+    QString m_mp3Quality = "standard";
     QString m_status = "idle";
     QString m_statusText;
     QList<QVariant> m_tracks;

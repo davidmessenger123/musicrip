@@ -7,7 +7,6 @@
   "Scan failed: %1": "Scan fejlede: %1",
   "Scan the CD first": "Scan CD'en først",
   "Album name is required": "Albumnavn påkrævet",
-  "Music/%1 already exists — choose another album name": "Music/%1 findes allerede — vælg et andet albumnavn",
   "Could not create a temp folder": "Kunne ikke oprette midlertidig mappe",
   "Rip failed: track %1 aborted": "Rip fejlede: spor %1 blev afbrudt",
   "Rip failed: could not encode track %1": "Rip fejlede: kunne ikke kode spor %1",
@@ -85,5 +84,13 @@
   "Shuffle on": "Tilfældig: TIL",
   "Stop": "Stop",
   "Tracks": "Spor",
-  "Volume": "Lydstyrke"
+  "Volume": "Lydstyrke",
+  "Choose where to rip to": "Vælg hvor filerne skal gemmes",
+  "Where to rip to": "Hvor skal der gemmes?",
+  "Browse": "Gennemse",
+  "MP3 quality": "MP3-kvalitet",
+  "High": "Høj",
+  "Standard": "Standard",
+  "Low": "Lav",
+  "%1 already exists — choose another album name": "%1 findes allerede — vælg et andet albumnavn"
 }
