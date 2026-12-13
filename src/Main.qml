@@ -32,8 +32,8 @@ ApplicationWindow {
     readonly property color hoverFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.09)
     readonly property color trackFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.05)
     readonly property color lineColor: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.09)
-    readonly property color activeTrackFill: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.12)
-    readonly property color accentSoftBorder: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.38)
+    readonly property color activeTrackFill: Qt.alpha(theme.accent, 0.12)
+    readonly property color accentSoftBorder: Qt.alpha(theme.accent, 0.38)
 
     Shortcut {
         sequence: "Space"
@@ -97,9 +97,9 @@ ApplicationWindow {
         z: -1
         gradient: Gradient {
             orientation: Qt.Vertical
-            GradientStop { position: 0.0; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.10) }
-            GradientStop { position: 0.18; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.035) }
-            GradientStop { position: 0.55; color: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.020) }
+            GradientStop { position: 0.0; color: Qt.alpha(theme.accent, 0.20) }
+            GradientStop { position: 0.22; color: Qt.alpha(theme.accent, 0.07) }
+            GradientStop { position: 0.55; color: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.03) }
             GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0) }
         }
     }
@@ -121,19 +121,38 @@ ApplicationWindow {
             height: 40
             spacing: 14
 
-            Rectangle {
-                id: logoTile
-                width: 40
-                height: 40
-                radius: 12
-                color: win.cardFill
-                border.width: 1
-                border.color: win.cardBorder
-                Image {
+            Item {
+                Layout.alignment: Qt.AlignVCenter
+                width: 92
+                height: 48
+                Rectangle {
+                    id: logoHaloOuter
+                    anchors.fill: parent
+                    radius: 24
+                    color: Qt.alpha(theme.accent, 0.12)
+                }
+                Rectangle {
+                    id: logoHalo
+                    anchors.fill: parent
+                    anchors.margins: 9
+                    radius: 19
+                    color: Qt.alpha(theme.accent, 0.22)
+                }
+                Rectangle {
+                    id: logoTile
                     anchors.centerIn: parent
-                    width: 23
-                    height: 23
-                    source: "qrc:/musicrip.svg"
+                    width: 40
+                    height: 40
+                    radius: 12
+                    color: win.cardFill
+                    border.width: 1
+                    border.color: win.accentSoftBorder
+                    Image {
+                        anchors.centerIn: parent
+                        width: 23
+                        height: 23
+                        source: "qrc:/musicrip.svg"
+                    }
                 }
             }
 
@@ -173,8 +192,9 @@ ApplicationWindow {
             anchors.topMargin: 12
             anchors.left: headerRow.left
             anchors.right: headerRow.right
-            height: 1
-            color: win.lineColor
+            height: 2
+            color: Qt.alpha(theme.accent, 0.70)
+            opacity: 0.85
         }
 
         // tab row — pill container with three pills
@@ -212,6 +232,13 @@ ApplicationWindow {
                     property bool active: backend.mode === "player"
                     Rectangle {
                         anchors.fill: parent
+                        anchors.margins: -8
+                        radius: 20
+                        color: Qt.alpha(theme.accent, tabPlayer.active ? 0.26 : 0.0)
+                        Behavior on color { ColorAnimation { duration: 200 } }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
                         radius: 15
                         color: tabPlayer.active ? theme.accent : (tabPlayer.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
                         Behavior on color { ColorAnimation { duration: 150 } }
@@ -244,6 +271,13 @@ Item {
                     property bool active: backend.mode === "rip"
                     Rectangle {
                         anchors.fill: parent
+                        anchors.margins: -8
+                        radius: 20
+                        color: Qt.alpha(theme.accent, tabRip.active ? 0.26 : 0.0)
+                        Behavior on color { ColorAnimation { duration: 200 } }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
                         radius: 15
                         color: tabRip.active ? theme.accent : (tabRip.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
                         Behavior on color { ColorAnimation { duration: 150 } }
@@ -272,6 +306,13 @@ Item {
                     Layout.preferredHeight: 36
                     property bool hovered: false
                     property bool active: backend.mode === "burn"
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -8
+                        radius: 20
+                        color: Qt.alpha(theme.accent, tabBurn.active ? 0.26 : 0.0)
+                        Behavior on color { ColorAnimation { duration: 200 } }
+                    }
                     Rectangle {
                         anchors.fill: parent
                         radius: 15
@@ -320,6 +361,17 @@ Item {
                 color: win.cardFill
                 border.width: 1
                 border.color: win.cardBorder
+            }
+            Rectangle {
+                id: cardTopGlow
+                anchors.top: card.top
+                anchors.topMargin: 1
+                anchors.left: card.left
+                anchors.right: card.right
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                height: 2
+                color: Qt.alpha(theme.accent, 0.45)
             }
 
             Item {
@@ -536,8 +588,8 @@ Item {
                     height: backend.mode === "rip" && backend.tracks.length > 0 && backend.metadataState !== "dismissed" ? 46 : 0
                     clip: true
                     visible: height > 0
-                    property color metaFill: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.06)
-                    property color metaBorder: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.28)
+                    property color metaFill: Qt.alpha(theme.accent, 0.06)
+                    property color metaBorder: Qt.alpha(theme.accent, 0.28)
 
                     Rectangle {
                         anchors.fill: parent
@@ -1320,7 +1372,11 @@ Item {
                     Rectangle {
                         anchors.fill: parent
                         radius: 3
-                        color: theme.accent
+                        gradient: Gradient {
+                            orientation: Qt.Horizontal
+                            GradientStop { position: 0.0; color: Qt.alpha(theme.accent, 0.60) }
+                            GradientStop { position: 1.0; color: Qt.alpha(theme.accent, 1.0) }
+                        }
                         opacity: 0.95
                     }
                 }
@@ -1335,9 +1391,9 @@ Item {
                         height: parent.height
                         gradient: Gradient {
                             orientation: Qt.Horizontal
-                            GradientStop { position: 0.0; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.0) }
-                            GradientStop { position: 0.5; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.45) }
-                            GradientStop { position: 1.0; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.0) }
+                            GradientStop { position: 0.0; color: Qt.alpha(theme.accent, 0.0) }
+                            GradientStop { position: 0.5; color: Qt.alpha(theme.accent, 0.45) }
+                            GradientStop { position: 1.0; color: Qt.alpha(theme.accent, 0.0) }
                         }
                         NumberAnimation {
                             id: progressShimmerSlide
@@ -1365,6 +1421,17 @@ Item {
             spacing: 12
             height: 42
 
+            Rectangle {
+                id: statusDot
+                Layout.alignment: Qt.AlignVCenter
+                width: 9
+                height: 9
+                radius: 4.5
+                color: backend.status === "error" ? theme.colors.red
+                       : (win.busy ? theme.accent
+                          : (backend.status === "done" ? theme.colors.green : theme.colors.muted))
+                Behavior on color { ColorAnimation { duration: 200 } }
+            }
             Label {
                 id: statusLabel
                 objectName: "status"
