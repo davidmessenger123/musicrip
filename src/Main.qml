@@ -25,6 +25,16 @@ ApplicationWindow {
 
     readonly property bool textFocused: deviceField.activeFocus || albumNameField.activeFocus || burnDeviceField.activeFocus
 
+    // soft tints used throughout the card UI (built once, not per frame)
+    readonly property color cardFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.045)
+    readonly property color cardBorder: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.10)
+    readonly property color pillFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.06)
+    readonly property color hoverFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.09)
+    readonly property color trackFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.05)
+    readonly property color lineColor: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.09)
+    readonly property color activeTrackFill: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.12)
+    readonly property color accentSoftBorder: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.38)
+
     Shortcut {
         sequence: "Space"
         enabled: !win.busy && !win.textFocused
@@ -78,77 +88,245 @@ ApplicationWindow {
         return m + ":" + (s < 10 ? "0" : "") + s;
     }
 
+    // soft ambient backdrop wash behind everything
+    Rectangle {
+        anchors.fill: parent
+        z: -1
+        gradient: Gradient {
+            orientation: Qt.Vertical
+            GradientStop { position: 0.0; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.10) }
+            GradientStop { position: 0.18; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.035) }
+            GradientStop { position: 0.55; color: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.020) }
+            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0) }
+        }
+    }
+
     Item {
         anchors.fill: parent
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        Label {
-            id: versionNote
-            objectName: "versionNote"
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.topMargin: 26
-            anchors.rightMargin: 26
-            text: qsTr("Version %1").arg(backend.currentVersion)
-            color: theme.colors.muted
-            font.pixelSize: 11
-        }
-
+        // header
         RowLayout {
-            id: tabRow
-            anchors.horizontalCenter: parent.horizontalCenter
+            id: headerRow
             anchors.top: parent.top
-            anchors.topMargin: 20
-            spacing: 10
+            anchors.topMargin: 18
+            anchors.left: parent.left
+            anchors.leftMargin: 26
+            anchors.right: parent.right
+            anchors.rightMargin: 26
+            height: 40
+            spacing: 14
 
-            Button {
-                objectName: "tabRip"
-                text: qsTr("Rip")
-                highlighted: backend.mode === "rip"
-                focusPolicy: Qt.NoFocus
-                Material.roundedScale: theme.radius
-                onClicked: backend.setMode("rip")
-            }
-            Button {
-                objectName: "tabBurn"
-                text: qsTr("Burn")
-                highlighted: backend.mode === "burn"
-                focusPolicy: Qt.NoFocus
-                Material.roundedScale: theme.radius
-                onClicked: {
-                    backend.setMode("burn");
-                    backend.refreshAlbums();
+            Rectangle {
+                id: logoTile
+                width: 40
+                height: 40
+                radius: 12
+                color: win.cardFill
+                border.width: 1
+                border.color: win.cardBorder
+                Image {
+                    anchors.centerIn: parent
+                    width: 23
+                    height: 23
+                    source: "qrc:/musicrip.svg"
                 }
             }
-            Button {
-                objectName: "tabPlayer"
-                text: qsTr("Player")
-                highlighted: backend.mode === "player"
-                focusPolicy: Qt.NoFocus
-                Material.roundedScale: theme.radius
-                onClicked: {
-                    backend.setMode("player");
-                    backend.refreshAlbums();
+
+            Label {
+                id: appTitle
+                Layout.alignment: Qt.AlignVCenter
+                text: "MusicRip"
+                color: theme.foreground
+                font.pixelSize: 20
+                font.bold: true
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Rectangle {
+                id: versionPill
+                width: 116
+                height: 28
+                radius: 14
+                color: win.pillFill
+                border.width: 1
+                border.color: win.cardBorder
+                Label {
+                    id: versionNote
+                    objectName: "versionNote"
+                    anchors.centerIn: parent
+                    text: qsTr("Version %1").arg(backend.currentVersion)
+                    color: theme.colors.muted
+                    font.pixelSize: 11
+                }
+            }
+        }
+
+        Rectangle {
+            id: hairline
+            anchors.top: headerRow.bottom
+            anchors.topMargin: 12
+            anchors.left: headerRow.left
+            anchors.right: headerRow.right
+            height: 1
+            color: win.lineColor
+        }
+
+        // tab row — pill container with three pills
+        Item {
+            id: tabRow
+            objectName: "tabRow"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: hairline.bottom
+            anchors.topMargin: 12
+            width: Math.min(parent.width - 72, 520)
+            height: 42
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 21
+                color: win.pillFill
+                border.width: 1
+                border.color: win.cardBorder
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.topMargin: 3
+                anchors.bottomMargin: 3
+                anchors.leftMargin: 3
+                anchors.rightMargin: 3
+                spacing: 3
+
+                Item {
+                    id: tabRip
+                    objectName: "tabRip"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    property bool hovered: false
+                    property bool active: backend.mode === "rip"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 15
+                        color: tabRip.active ? theme.accent : (tabRip.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        text: qsTr("Rip")
+                        font.bold: true
+                        font.pixelSize: 13
+                        color: tabRip.active ? theme.accentForeground : (tabRip.hovered ? theme.foreground : theme.colors.muted)
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                                                hoverEnabled: true
+                        onClicked: backend.setMode("rip")
+                        onEntered: tabRip.hovered = true
+                        onExited: tabRip.hovered = false
+                    }
+                }
+
+                Item {
+                    id: tabBurn
+                    objectName: "tabBurn"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    property bool hovered: false
+                    property bool active: backend.mode === "burn"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 15
+                        color: tabBurn.active ? theme.accent : (tabBurn.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        text: qsTr("Burn")
+                        font.bold: true
+                        font.pixelSize: 13
+                        color: tabBurn.active ? theme.accentForeground : (tabBurn.hovered ? theme.foreground : theme.colors.muted)
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                                                hoverEnabled: true
+                        onClicked: {
+                            backend.setMode("burn");
+                            backend.refreshAlbums();
+                        }
+                        onEntered: tabBurn.hovered = true
+                        onExited: tabBurn.hovered = false
+                    }
+                }
+
+                Item {
+                    id: tabPlayer
+                    objectName: "tabPlayer"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    property bool hovered: false
+                    property bool active: backend.mode === "player"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 15
+                        color: tabPlayer.active ? theme.accent : (tabPlayer.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        text: qsTr("Player")
+                        font.bold: true
+                        font.pixelSize: 13
+                        color: tabPlayer.active ? theme.accentForeground : (tabPlayer.hovered ? theme.foreground : theme.colors.muted)
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                                                hoverEnabled: true
+                        onClicked: {
+                            backend.setMode("player");
+                            backend.refreshAlbums();
+                        }
+                        onEntered: tabPlayer.hovered = true
+                        onExited: tabPlayer.hovered = false
+                    }
                 }
             }
         }
 
         Item {
             id: panelsArea
+            objectName: "panelsArea"
             anchors.top: tabRow.bottom
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: progressArea.top
-            anchors.topMargin: 14
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
+            anchors.topMargin: 10
+            anchors.leftMargin: 26
+            anchors.rightMargin: 26
             anchors.bottomMargin: 10
+
+            Rectangle {
+                id: card
+                anchors.fill: parent
+                radius: theme.radius + 8
+                color: win.cardFill
+                border.width: 1
+                border.color: win.cardBorder
+            }
 
             Item {
                 id: ripPanel
                 objectName: "ripPanel"
                 anchors.fill: parent
+                anchors.topMargin: 16
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                anchors.bottomMargin: 16
                 visible: backend.mode === "rip"
 
                 Item {
@@ -165,7 +343,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         TextField {
                             id: deviceField
@@ -191,7 +370,7 @@ ApplicationWindow {
                     anchors.top: deviceRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: 48
                     RowLayout {
                         anchors.fill: parent
@@ -201,7 +380,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         TextField {
                             id: albumNameField
@@ -220,7 +400,7 @@ ApplicationWindow {
                     anchors.top: albumRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: 48
                     RowLayout {
                         anchors.fill: parent
@@ -230,7 +410,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         TextField {
                             id: outputFolderField
@@ -255,7 +436,7 @@ ApplicationWindow {
                     anchors.top: outputFolderRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: 48
                     RowLayout {
                         anchors.fill: parent
@@ -265,7 +446,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         Button {
                             objectName: "formatFlac"
@@ -308,7 +490,7 @@ ApplicationWindow {
                     anchors.top: formatRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: backend.format === "mp3" ? 48 : 0
                     clip: true
                     visible: height > 0
@@ -322,7 +504,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         ComboBox {
                             id: mp3QualitySelector
@@ -350,9 +533,21 @@ ApplicationWindow {
                     height: backend.mode === "rip" && backend.tracks.length > 0 && backend.metadataState !== "dismissed" ? 46 : 0
                     clip: true
                     visible: height > 0
+                    property color metaFill: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.06)
+                    property color metaBorder: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.28)
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 8
+                        color: parent.metaFill
+                        border.width: 1
+                        border.color: parent.metaBorder
+                    }
 
                     RowLayout {
                         anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
                         spacing: 10
                         Label {
                             id: metadataInfo
@@ -405,30 +600,82 @@ ApplicationWindow {
                     onAccepted: backend.setOutputFolder(String(selectedFolder).replace("file://", ""))
                 }
 
-                ListView {
-                    objectName: "trackList"
+                Item {
+                    id: trackArea
                     anchors.top: metadataPanel.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.topMargin: 12
-                    visible: backend.tracks.length > 0
-                    clip: true
-                    model: backend.tracks
-                    delegate: Label {
-                        text: {
-                            var title = backend.trackTitles[modelData.number - 1];
-                            return title && title.length > 0
-                                   ? modelData.number + ".  " + title + "  (" + win.formatTime(modelData.seconds) + ")"
-                                   : modelData.number + ".  " + win.formatTime(modelData.seconds);
+
+                    Label {
+                        id: ripTrackEmpty
+                        visible: backend.tracks.length === 0
+                        anchors.centerIn: parent
+                        text: qsTr("Scan the CD first")
+                        color: theme.colors.muted
+                        font.pixelSize: 15
+                    }
+
+                    ListView {
+                        objectName: "trackList"
+                        visible: backend.tracks.length > 0
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        clip: true
+                        model: backend.tracks
+                        delegate: RowLayout {
+                            id: trackRowDelegate
+                            width: ListView.view ? ListView.view.width : 600
+                            height: 34
+                            spacing: 10
+                            Rectangle {
+                                width: 34
+                                height: 22
+                                radius: 6
+                                color: win.pillFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: modelData.number
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                    font.family: "monospace"
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: {
+                                    var title = backend.trackTitles[modelData.number - 1];
+                                    return (title && title.length > 0)
+                                           ? title
+                                           : "Track " + modelData.number;
+                                }
+                                color: theme.foreground
+                                font.pixelSize: 13
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: Text.AlignLeft
+                            }
+                            Rectangle {
+                                width: 62
+                                height: 22
+                                radius: 6
+                                color: win.trackFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: win.formatTime(modelData.seconds)
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                }
+                            }
                         }
-                        width: ListView.view ? ListView.view.width : 600
-                        height: 22
-                        verticalAlignment: Text.AlignVCenter
-                        horizontalAlignment: Text.AlignLeft
-                        color: theme.foreground
-                        font.pixelSize: 13
-                        font.family: "monospace"
                     }
                 }
             }
@@ -437,6 +684,10 @@ ApplicationWindow {
                 id: burnPanel
                 objectName: "burnPanel"
                 anchors.fill: parent
+                anchors.topMargin: 16
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                anchors.bottomMargin: 16
                 visible: backend.mode === "burn"
 
                 Item {
@@ -453,7 +704,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         TextField {
                             id: burnDeviceField
@@ -479,7 +731,7 @@ ApplicationWindow {
                     anchors.top: burnDeviceRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: 48
                     RowLayout {
                         anchors.fill: parent
@@ -489,7 +741,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         ComboBox {
                             id: albumsSelector
@@ -519,7 +772,7 @@ ApplicationWindow {
                     anchors.top: burnAlbumRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: 48
                     property var speedLabels: [qsTr("Auto"), "4x", "8x", "16x", "32x"]
                     property var speedValues: ["auto", "4x", "8x", "16x", "32x"]
@@ -531,7 +784,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         ComboBox {
                             id: burnSpeedSelector
@@ -554,19 +808,20 @@ ApplicationWindow {
                     anchors.top: burnSpeedRow.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 14
+                    anchors.topMargin: 12
                     height: 48
                     RowLayout {
                         anchors.fill: parent
                         spacing: 10
                         Label {
                             objectName: "albumInfo"
-                            Layout.preferredWidth: 80
+                            Layout.preferredWidth: 96
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                             text: albumsSelector.currentIndex >= 0 && albumsSelector.currentIndex < backend.albumDetails.length
-                                  ? qsTr("%Ln tracks", "", backend.albumDetails[albumsSelector.currentIndex].trackCount)
+                                  ? qsTr("%1 tracks").arg(backend.albumDetails[albumsSelector.currentIndex].trackCount)
                                   : ""
                         }
                         Label {
@@ -610,6 +865,7 @@ ApplicationWindow {
                         text: qsTr("Tracks to burn")
                         color: theme.colors.muted
                         font.pixelSize: 12
+                        font.bold: true
                         anchors.top: parent.top
                         anchors.left: parent.left
                         anchors.right: parent.right
@@ -633,24 +889,31 @@ ApplicationWindow {
                         objectName: "burnTrackList"
                         visible: backend.burnOrder.length > 0
                         anchors.top: burnTracksHeading.bottom
-                        anchors.topMargin: 24
+                        anchors.topMargin: 26
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         clip: true
                         model: backend.burnOrder
                         delegate: RowLayout {
+                            id: burnTrackRowDelegate
                             width: ListView.view ? ListView.view.width : 600
-                            height: 34
-                            spacing: 8
-                            Label {
-                                text: (index + 1).toString()
-                                width: 24
-                                verticalAlignment: Text.AlignVCenter
-                                horizontalAlignment: Text.AlignLeft
-                                color: theme.colors.muted
-                                font.pixelSize: 12
-                                font.family: "monospace"
+                            height: 36
+                            spacing: 10
+                            Rectangle {
+                                width: 34
+                                height: 24
+                                radius: 6
+                                color: win.pillFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: (index + 1).toString()
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                }
                             }
                             Label {
                                 Layout.fillWidth: true
@@ -658,22 +921,39 @@ ApplicationWindow {
                                     var parts = modelData.split("/");
                                     var name = parts[parts.length - 1];
                                     var dur = backend.durationFor(modelData);
-                                    return dur >= 0 ? name + "  (" + win.formatTime(dur) + ")" : name;
+                                    return (dur >= 0) ? name : name;
                                 }
                                 color: theme.foreground
                                 font.pixelSize: 13
-                                font.family: "monospace"
-                                elide: Text.ElideRight
+                                elide: Text.ElideMiddle
                                 verticalAlignment: Text.AlignVCenter
                                 horizontalAlignment: Text.AlignLeft
+                            }
+                            Rectangle {
+                                width: 62
+                                height: 22
+                                radius: 6
+                                color: win.trackFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: {
+                                        var dur2 = backend.durationFor(modelData);
+                                        return dur2 >= 0 ? win.formatTime(dur2) : "—";
+                                    }
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                }
                             }
                             Button {
                                 objectName: "burnTrackUp"
                                 text: "▲"
                                 width: 34
                                 height: 26
-                                enabled: index >= 0 && index > 0 && !win.busy
                                 Material.roundedScale: theme.radius
+                                enabled: index >= 0 && index > 0 && !win.busy
                                 onClicked: backend.moveBurnTrack(index, index - 1)
                             }
                             Button {
@@ -681,8 +961,8 @@ ApplicationWindow {
                                 text: "▼"
                                 width: 34
                                 height: 26
-                                enabled: index >= 0 && index < backend.burnOrder.length - 1 && !win.busy
                                 Material.roundedScale: theme.radius
+                                enabled: index >= 0 && index < backend.burnOrder.length - 1 && !win.busy
                                 onClicked: backend.moveBurnTrack(index, index + 1)
                             }
                         }
@@ -694,6 +974,10 @@ ApplicationWindow {
                 id: playerPanel
                 objectName: "playerPanel"
                 anchors.fill: parent
+                anchors.topMargin: 16
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                anchors.bottomMargin: 16
                 visible: backend.mode === "player"
 
                 Item {
@@ -710,7 +994,8 @@ ApplicationWindow {
                             width: 80
                             verticalAlignment: Text.AlignVCenter
                             color: theme.colors.muted
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         ComboBox {
                             id: playerAlbumsSelector
@@ -848,7 +1133,8 @@ ApplicationWindow {
                             color: theme.colors.muted
                             width: 80
                             verticalAlignment: Text.AlignVCenter
-                            font.pixelSize: 13
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                         Slider {
                             id: playerVolumeSlider
@@ -880,9 +1166,11 @@ ApplicationWindow {
 
                     Label {
                         id: playerTracksHeading
+                        objectName: "playerTracksHeading"
                         text: qsTr("Tracks")
                         color: theme.colors.muted
                         font.pixelSize: 12
+                        font.bold: true
                         anchors.top: parent.top
                         anchors.left: parent.left
                         anchors.right: parent.right
@@ -908,41 +1196,66 @@ ApplicationWindow {
                         objectName: "playerTrackList"
                         visible: backend.playerTracks.length > 0
                         anchors.top: playerTracksHeading.bottom
-                        anchors.topMargin: 24
+                        anchors.topMargin: 26
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         clip: true
                         model: backend.playerTracks
                         delegate: RowLayout {
+                            id: playerTrackRowDelegate
                             width: ListView.view ? ListView.view.width : 600
-                            height: 32
-                            spacing: 8
-                            Label {
-                                text: (index + 1).toString()
-                                width: 24
-                                verticalAlignment: Text.AlignVCenter
-                                horizontalAlignment: Text.AlignLeft
-                                color: theme.colors.muted
-                                font.pixelSize: 12
-                                font.family: "monospace"
+                            height: 36
+                            spacing: 10
+                            Rectangle {
+                                width: 34
+                                height: 24
+                                radius: 6
+                                color: index === backend.playerIndex ? win.accentSoftBorder : win.pillFill
+                                border.width: 1
+                                border.color: index === backend.playerIndex ? theme.accent : win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: (index + 1).toString()
+                                    color: index === backend.playerIndex ? theme.accent : theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    font.bold: index === backend.playerIndex
+                                }
                             }
                             Label {
                                 Layout.fillWidth: true
                                 text: {
                                     var parts = modelData.split("/");
                                     var name = parts[parts.length - 1];
-                                    var dur = backend.durationFor(modelData);
-                                    return dur >= 0 ? name + "  (" + win.formatTime(dur) + ")" : name;
+                                    return name;
                                 }
                                 color: index === backend.playerIndex
-                                      ? theme.colors.accent
+                                      ? theme.accent
                                       : theme.foreground
                                 font.pixelSize: 13
-                                font.family: "monospace"
-                                elide: Text.ElideRight
+                                elide: Text.ElideMiddle
                                 verticalAlignment: Text.AlignVCenter
                                 horizontalAlignment: Text.AlignLeft
+                                font.bold: index === backend.playerIndex
+                            }
+                            Rectangle {
+                                width: 62
+                                height: 22
+                                radius: 6
+                                color: win.trackFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: {
+                                        var dur = backend.durationFor(modelData);
+                                        return dur >= 0 ? win.formatTime(dur) : "—";
+                                    }
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                }
                             }
                             Button {
                                 objectName: "playerTrackButton"
@@ -979,18 +1292,62 @@ ApplicationWindow {
             anchors.bottomMargin: 10
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
-            height: 12
+            anchors.leftMargin: 26
+            anchors.rightMargin: 26
+            height: 10
             visible: win.busy
 
-            ProgressBar {
-                id: progressBar
-                objectName: "progressBar"
+            Rectangle {
+                id: progressTrack
                 anchors.fill: parent
-                indeterminate: backend.status === "scanning"
-                value: backend.progress
-                Material.roundedScale: theme.radius
+                radius: 5
+                color: win.pillFill
+                border.width: 1
+                border.color: win.lineColor
+
+                Item {
+                    id: progressFill
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 2
+                    anchors.rightMargin: 2
+                    width: Math.max(0, (parent.width - 4) * (backend.status === "scanning" ? 0.55 : backend.progress))
+                    clip: true
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 3
+                        color: theme.accent
+                        opacity: 0.95
+                    }
+                }
+
+                Item {
+                    anchors.fill: parent
+                    clip: true
+                    visible: backend.status === "scanning"
+                    Rectangle {
+                        id: progressShimmer
+                        width: parent.width * 0.38
+                        height: parent.height
+                        gradient: Gradient {
+                            orientation: Qt.Horizontal
+                            GradientStop { position: 0.0; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.0) }
+                            GradientStop { position: 0.5; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.45) }
+                            GradientStop { position: 1.0; color: Qt.rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 0.0) }
+                        }
+                        NumberAnimation {
+                            id: progressShimmerSlide
+                            target: progressShimmer
+                            property: "x"
+                            from: -progressTrack.width * 0.4
+                            to: progressTrack.width * 1.05
+                            duration: 1100
+                            loops: Animation.Infinite
+                            running: backend.status === "scanning"
+                        }
+                    }
+                }
             }
         }
 
@@ -999,12 +1356,11 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.bottomMargin: 20
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
-            anchors.topMargin: 0
+            anchors.bottomMargin: 18
+            anchors.leftMargin: 26
+            anchors.rightMargin: 26
             spacing: 12
-            height: 44
+            height: 42
 
             Label {
                 id: statusLabel
@@ -1042,20 +1398,20 @@ ApplicationWindow {
                 sequence: "Escape"
                 onActivated: help.close()
             }
-            y: parent.height - height - 10
-            width: parent.width - 40
-            height: hintsRow.height + 16
+            y: parent.height - height - 64
+            width: parent.width - 80
+            height: hintsRow.height + 22
             z: 10
             background: Rectangle {
                 color: theme.colors.selection
-                radius: theme.radius
+                radius: theme.radius + 4
                 border.color: theme.colors.muted
                 border.width: 1
             }
-            RowLayout {
+            contentItem: RowLayout {
                 id: hintsRow
                 anchors.centerIn: parent
-                spacing: 18
+                spacing: 20
                 readonly property var hints: [
                     { keys: "Space", text: qsTr("Scan, rip or burn") },
                     { keys: "?", text: qsTr("Show or hide the shortcuts") },
@@ -1068,16 +1424,28 @@ ApplicationWindow {
                     model: hintsRow.hints
                     RowLayout {
                         spacing: 6
-                        Label {
-                            text: modelData.keys
-                            color: theme.foreground
-                            font.pixelSize: 12
-                            font.bold: true
+                        Rectangle {
+                            width: hintKeyLabel.implicitWidth + 12
+                            height: 20
+                            radius: 5
+                            color: win.pillFill
+                            border.width: 1
+                            border.color: win.lineColor
+                            Label {
+                                id: hintKeyLabel
+                                objectName: "hintKey"
+                                anchors.centerIn: parent
+                                text: modelData.keys
+                                color: theme.foreground
+                                font.pixelSize: 10
+                                font.family: "monospace"
+                            }
                         }
                         Label {
                             text: modelData.text
                             color: theme.colors.muted
-                            font.pixelSize: 12
+                            font.pixelSize: 11
+                            wrapMode: Text.NoWrap
                         }
                     }
                 }

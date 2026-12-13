@@ -33,10 +33,6 @@
   "Scan, rip or burn": "Scan, rip or burn",
   "Quit": "Quit",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
-  "%Ln tracks": {
-    "one": "%Ln track",
-    "other": "%Ln tracks"
-  },
   "No CD drive found — connect one": "No CD drive found — connect one",
   "CD drive %1 not found — connect one or choose another device": "CD drive %1 not found — connect one or choose another device",
   "Ready": "Ready",
@@ -92,5 +88,6 @@
   "High": "High",
   "Standard": "Standard",
   "Low": "Low",
-  "%1 already exists — choose another album name": "%1 already exists — choose another album name"
+  "%1 already exists — choose another album name": "%1 already exists — choose another album name",
+  "%1 tracks": "%1 tracks"
 }

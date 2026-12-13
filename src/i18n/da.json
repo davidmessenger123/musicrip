@@ -33,10 +33,6 @@
   "Scan, rip or burn": "Scan, rip eller brænd",
   "Quit": "Afslut",
   "Show or hide the shortcuts": "Vis eller skjul genvejene",
-  "%Ln tracks": {
-    "one": "%Ln spor",
-    "other": "%Ln spor"
-  },
   "No CD drive found — connect one": "Intet CD-drev fundet — tilslut det",
   "CD drive %1 not found — connect one or choose another device": "CD-drev %1 ikke fundet — tilslut det eller vælg et andet",
   "Ready": "Klar",
@@ -92,5 +88,6 @@
   "High": "Høj",
   "Standard": "Standard",
   "Low": "Lav",
-  "%1 already exists — choose another album name": "%1 findes allerede — vælg et andet albumnavn"
+  "%1 already exists — choose another album name": "%1 findes allerede — vælg et andet albumnavn",
+  "%1 tracks": "%1 spor"
 }
