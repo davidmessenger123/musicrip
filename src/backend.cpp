@@ -677,6 +677,286 @@ void Backend::refreshAlbums() {
     emit burnOrderChanged();
 }
 
+void Backend::loadArtwork(const QString &path) {
+    const QString url = embeddedArtwork(path);
+    if (url == m_playerArtwork)
+        return;
+    m_playerArtwork = url;
+    emit playerArtworkChanged();
+}
+
+// Read the embedded title of a single track: an ID3v2 TIT2 frame (MP3) or
+// a FLAC Vorbis TITLE comment. Returns an empty string when absent.
+QString Backend::trackTitle(const QString &path) const {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return QString();
+    const QByteArray data = file.readAll();
+
+    if (data.startsWith(QLatin1String("ID3")) && data.size() >= 10) {
+        const int major = data.at(3);
+        if (major >= 2) {
+            qint64 tagSize = 0;
+            for (int i = 6; i < 10; ++i)
+                tagSize = (tagSize << 7) | (quint8)data.at(i) & 0x7F;
+            int pos = 10;
+            const int end = 10 + static_cast<int>(tagSize);
+            while (pos < end && pos + 10 <= data.size()) {
+                const QString frameId = QString(data.mid(pos, 4));
+                qint64 frameSize = 0;
+                if (major >= 4) {
+                    for (int i = 0; i < 4; ++i)
+                        frameSize = (frameSize << 7) | (quint8)data.at(pos + 4 + i) & 0x7F;
+                } else {
+                    frameSize = (qint64)(quint8)data.at(pos + 4) << 24
+                              | (qint64)(quint8)data.at(pos + 5) << 16
+                              | (qint64)(quint8)data.at(pos + 6) << 8
+                              | (qint64)(quint8)data.at(pos + 7);
+                }
+                const int contentStart = pos + 10;
+                const int contentEnd = contentStart + static_cast<int>(frameSize);
+                if (contentStart > contentEnd || contentEnd > data.size())
+                    break;
+                if (frameId == QLatin1String("TIT2") && contentEnd > contentStart + 1) {
+                    const QByteArray content = data.mid(contentStart, static_cast<int>(frameSize));
+                    const int encoding = (quint8)content.at(0);
+                    QString title;
+                    if (encoding == 2 || encoding == 0) {
+                        // UTF-8 or ISO-8859-1
+                        title = QString::fromUtf8(content.mid(1));
+                    } else {
+                        // UTF-16 (LE/BE — but real writers sometimes store plain
+                        // ASCII with a UTF-16 encoding byte, so sniff the content)
+                        const QByteArray raw = content.mid(1);
+                        int nulCount = 0;
+                        for (const char c : raw)
+                            if (c == 0) ++nulCount;
+                        if (raw.size() >= 2 && nulCount > raw.size() / 3) {
+                            QByteArray swapped = raw;
+                            if (encoding == 3)
+                                for (int i = 0; i + 1 < swapped.size(); i += 2) {
+                                    const char tmp = swapped[i];
+                                    swapped[i] = swapped[i + 1];
+                                    swapped[i + 1] = tmp;
+                                }
+                            title = QString::fromUtf16(reinterpret_cast<const char16_t *>(swapped.constData()), swapped.size() / 2);
+                        } else {
+                            title = QString::fromUtf8(raw);
+                        }
+                    }
+                    title = title.trimmed();
+                    while (title.endsWith('\0')) title.chop(1);
+                    title = title.trimmed();
+                    if (!title.isEmpty()) return title;
+                }
+                pos = contentEnd;
+            }
+        }
+    }
+
+    if (data.startsWith(QLatin1String("fLaC"))) {
+        int pos = 4;
+        while (pos + 4 <= data.size()) {
+            const int blockType = ((quint8)data.at(pos)) >> 1;
+            const bool isLast = ((quint8)data.at(pos)) & 0x01;
+            const int blockSize = ((quint8)data.at(pos + 1)) << 16
+                                | ((quint8)data.at(pos + 2)) << 8
+                                | ((quint8)data.at(pos + 3));
+            pos += 4;
+            if (pos + blockSize > data.size())
+                break;
+            if (blockType == 4) { // Vorbis comment
+                int cpos = pos;
+                if (cpos + 4 <= data.size()) {
+                    const int count = data.at(cpos) | (data.at(cpos + 1) << 8)
+                                     | (data.at(cpos + 2) << 16) | (data.at(cpos + 3) << 24);
+                    cpos += 4;
+                    for (int i = 0; i < count && cpos + 4 <= data.size(); ++i) {
+                        const int len = data.at(cpos) | (data.at(cpos + 1) << 8)
+                                       | (data.at(cpos + 2) << 16) | (data.at(cpos + 3) << 24);
+                        cpos += 4;
+                        if (len < 0 || cpos + len > pos + blockSize)
+                            break;
+                        const QString comment = QString::fromUtf8(data.mid(cpos, len));
+                        cpos += len;
+                        const int eq = comment.indexOf('=');
+                        if (eq <= 0) continue;
+                        const QString name = comment.left(eq);
+                        if (name == QStringLiteral("TITLE")) {
+                            QString title = comment.mid(eq + 1).trimmed();
+                            while (title.endsWith('\0')) title.chop(1);
+                            title = title.trimmed();
+                            if (!title.isEmpty()) return title;
+                        }
+                    }
+                }
+            }
+            pos += blockSize;
+            if (isLast)
+                break;
+        }
+    }
+
+    return QString();
+}
+
+// Pure helper, test-visible: pull an embedded cover picture out of an MP3
+// (ID3v2 APIC frame) or FLAC (Vorbis METADATA_BLOCK_PICTURE / COVERART).
+// Returns an empty string when nothing is embedded.
+QString Backend::embeddedArtwork(const QString &path) const {
+    if (path.isEmpty())
+        return QString();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    const QByteArray data = file.readAll();
+
+    // ID3v2 (MP3): look for an APIC (attached picture) frame
+    if (data.startsWith(QLatin1String("ID3")) && data.size() >= 10) {
+        const int major = data.at(3);
+        if (major >= 2) {
+            qint64 tagSize = 0;
+            for (int i = 6; i < 10; ++i)
+                tagSize = (tagSize << 7) | (quint8)data.at(i) & 0x7F;
+            int pos = 10;
+            const int end = 10 + static_cast<int>(tagSize);
+            while (pos < end && pos + 10 <= data.size()) {
+                const QString frameId = QString(data.mid(pos, 4));
+                qint64 frameSize = 0;
+                if (major >= 4) {
+                    for (int i = 0; i < 4; ++i)
+                        frameSize = (frameSize << 7) | (quint8)data.at(pos + 4 + i) & 0x7F;
+                } else {
+                    frameSize = (qint64)(quint8)data.at(pos + 4) << 24
+                              | (qint64)(quint8)data.at(pos + 5) << 16
+                              | (qint64)(quint8)data.at(pos + 6) << 8
+                              | (qint64)(quint8)data.at(pos + 7);
+                }
+                const int flags = ((quint8)data.at(pos + 8) << 8) | (quint8)data.at(pos + 9);
+                const int contentStart = pos + 10;
+                const int contentEnd = contentStart + static_cast<int>(frameSize);
+                if (contentStart > contentEnd || contentEnd > data.size())
+                    break;
+                if (frameId == QLatin1String("APIC") && contentEnd > contentStart) {
+                    const QByteArray content = data.mid(contentStart, static_cast<int>(frameSize));
+                    int p = 1; // skip the encoding byte
+                    const int mimeEnd = content.indexOf('\0', p);
+                    if (mimeEnd > p) {
+                        const QString mime = QString(content.mid(p, mimeEnd - p));
+                        p = mimeEnd + 1;
+                        if (p < content.size()) {
+                            p += 1; // skip the picture type byte
+                            const int descEnd = content.indexOf('\0', p);
+                            if (descEnd >= 0) {
+                                p = descEnd + 1;
+                                QByteArray picture = content.mid(p);
+                                if (major >= 4 && (flags & 0x01))
+                                    picture = QByteArray::fromBase64(picture);
+                                if (!mime.isEmpty() && !picture.isEmpty())
+                                    return QStringLiteral("data:%1;base64,%2")
+                                            .arg(mime)
+                                            .arg(QString(picture.toBase64()));
+                            }
+                        }
+                    }
+                }
+                pos = contentEnd;
+            }
+        }
+    }
+
+    // FLAC: scan metadata blocks for picture comments.
+    // METADATA_BLOCK_PICTURE is the standard form (base64 of a big-endian
+    // binary picture block); COVERART is the deprecated unofficial form
+    // (base64 of the raw picture bytes).
+    if (data.startsWith(QLatin1String("fLaC"))) {
+        int pos = 4;
+        while (pos + 4 <= data.size()) {
+            const int blockType = ((quint8)data.at(pos)) >> 1;
+            const bool isLast = ((quint8)data.at(pos)) & 0x01;
+            const int blockSize = ((quint8)data.at(pos + 1)) << 16
+                                | ((quint8)data.at(pos + 2)) << 8
+                                | ((quint8)data.at(pos + 3));
+            pos += 4;
+            if (pos + blockSize > data.size())
+                break;
+            if (blockType == 4) { // Vorbis comment
+                int cpos = pos;
+                if (cpos + 4 <= data.size()) {
+                    const int count = data.at(cpos) | (data.at(cpos + 1) << 8)
+                                     | (data.at(cpos + 2) << 16) | (data.at(cpos + 3) << 24);
+                    cpos += 4;
+                    for (int i = 0; i < count && cpos + 4 <= data.size(); ++i) {
+                        const int len = data.at(cpos) | (data.at(cpos + 1) << 8)
+                                       | (data.at(cpos + 2) << 16) | (data.at(cpos + 3) << 24);
+                        cpos += 4;
+                        if (len < 0 || cpos + len > pos + blockSize)
+                            break;
+                        const QString comment = QString::fromUtf8(data.mid(cpos, len));
+                        cpos += len;
+                        const int eq = comment.indexOf('=');
+                        if (eq <= 0)
+                            continue;
+                        const QString name = comment.left(eq);
+                        const QString value = comment.mid(eq + 1);
+                        QByteArray picture;
+                        QString mime;
+                        if (name == QStringLiteral("METADATA_BLOCK_PICTURE")) {
+                            const QByteArray block = QByteArray::fromBase64(value.toUtf8());
+                            // big-endian: width, height, depth, colors, mime len, mime, desc len, description
+                            if (block.size() >= 16) {
+                                const auto u32 = [&block](int o) {
+                                    return (quint32)(quint8)block.at(o) << 24 | (quint32)(quint8)block.at(o + 1) << 16
+                                         | (quint32)(quint8)block.at(o + 2) << 8 | (quint32)(quint8)block.at(o + 3);
+                                };
+                                int cursor = 16;
+                                const quint32 mimeLen = cursor + 4 <= block.size() ? u32(cursor) : 0;
+                                cursor += 4;
+                                if (cursor + (int)mimeLen <= block.size()) {
+                                    mime = QString(block.mid(cursor, (int)mimeLen));
+                                    cursor += mimeLen;
+                                }
+                                if (cursor + 4 <= block.size()) {
+                                    const quint32 descLen = u32(cursor);
+                                    cursor += 4 + (int)descLen;
+                                }
+                                if (cursor + 4 <= block.size()) {
+                                    const quint32 dataLen = u32(cursor);
+                                    cursor += 4;
+                                    if (cursor + (int)dataLen <= block.size())
+                                        picture = block.mid(cursor, (int)dataLen);
+                                }
+                            }
+                        } else if (name == QStringLiteral("COVERART")) {
+                            picture = QByteArray::fromBase64(value.toUtf8());
+                        }
+                        if (picture.isEmpty())
+                            continue;
+                        if (mime.isEmpty()) {
+                            if (picture.startsWith(QByteArray::fromHex("89504E470D0A1A0A")))
+                                mime = QStringLiteral("image/png");
+                            else if (picture.startsWith(QByteArray::fromHex("FFD8FF")))
+                                mime = QStringLiteral("image/jpeg");
+                            else if (picture.startsWith(QByteArray("GIF87a")) || picture.startsWith(QByteArray("GIF89a")))
+                                mime = QStringLiteral("image/gif");
+                            else if (picture.startsWith(QByteArray("RIFF")) && picture.mid(8, 4) == "WEBP")
+                                mime = QStringLiteral("image/webp");
+                            else
+                                mime = QStringLiteral("image/jpeg");
+                        }
+                        return QStringLiteral("data:%1;base64,%2")
+                                .arg(mime)
+                                .arg(QString(picture.toBase64()));
+                    }
+                }
+            }
+            pos += blockSize;
+            if (isLast)
+                break;
+        }
+    }
+    return QString();
+}
+
 void Backend::setAlbumFolder(QString path) {
     if (path.isEmpty()) {
         if (!m_albumFolder.isEmpty()) {
@@ -712,6 +992,14 @@ void Backend::rebuildPlayerTracks() {
     m_playerPosition = 0.0;
     m_playerDuration = 0.0;
     m_playerError.clear();
+    QStringList titles;
+    for (const QString &track : tracks)
+        titles << trackTitle(track);
+    if (titles != m_playerTrackTitles) {
+        m_playerTrackTitles = titles;
+        emit playerTrackTitlesChanged();
+    }
+    loadArtwork(QString());
     emit playerTracksChanged();
     emit playerIndexChanged();
     emit playerStateChanged();
@@ -811,6 +1099,7 @@ void Backend::goToTrack(int index) {
         return;
     m_playerIndex = index;
     m_playerError.clear();
+    loadArtwork(m_playerTracks.at(index));
     m_player.stop();
     m_player.setSource(QUrl::fromLocalFile(m_playerTracks.at(index)));
     m_player.play();

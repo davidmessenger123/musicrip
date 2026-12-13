@@ -30,6 +30,39 @@ int lines(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
+// ID3v2 sizes are synchsafe quarter-bytes (7 bits per byte).
+QByteArray synchSafeSize(qint64 size) {
+    QByteArray out;
+    out += char((size >> 21) & 0x7F);
+    out += char((size >> 14) & 0x7F);
+    out += char((size >> 7) & 0x7F);
+    out += char(size & 0x7F);
+    return out;
+}
+
+// A small MP3-ish file with one APIC frame (front cover) carrying the picture.
+QByteArray mp3WithApic(const QByteArray &picture) {
+    QByteArray content = QByteArray();
+    content += char(3); // encoding: UTF-8
+    content += "image/png";
+    content += char(0);
+    content += char(3); // APIC frame type: front cover
+    content += char(0); // empty description
+    content += picture;
+    QByteArray frame = QByteArray("APIC");
+    frame += synchSafeSize(content.size());
+    frame += char(0);
+    frame += char(0); // flags: none
+    frame += content;
+    QByteArray tag = QByteArray("ID3");
+    tag += char(4);
+    tag += char(0);
+    tag += char(0); // v2.4, no tag flags
+    tag += synchSafeSize(frame.size());
+    tag += frame;
+    return tag;
+}
+
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
 // the items instead. Popups aren't items: find those with findChild.
@@ -1739,6 +1772,206 @@ private slots:
         QVERIFY(!backend.playerMuted());
     }
 
+    QByteArray mp3WithTit2(const QByteArray &title) {
+        QByteArray content = QByteArray("");
+        content += char(2);
+        content += title; // UTF-8 encoding byte + title
+        QByteArray frame = QByteArray("TIT2");
+        frame += synchSafeSize(content.size());
+        frame += char(0);
+        frame += char(0); // flags: none
+        frame += content;
+        QByteArray tag = QByteArray("ID3");
+        tag += char(4);
+        tag += char(0);
+        tag += char(0);
+        tag += synchSafeSize(frame.size());
+        tag += frame;
+        return tag;
+    }
+
+    QByteArray flacWithTitle(const QString &title) {
+        QByteArray metadata = QByteArray();
+        metadata += char(1);
+        metadata += char(0);
+        metadata += char(0);
+        metadata += char(0); // one comment (LE u32)
+        const QString comment = QStringLiteral("TITLE=%1").arg(title);
+        const int len = comment.size();
+        metadata += char(len & 0xFF);
+        metadata += char((len >> 8) & 0xFF);
+        metadata += char((len >> 16) & 0xFF);
+        metadata += char((len >> 24) & 0xFF);
+        metadata += comment.toUtf8();
+        QByteArray flac = QByteArray("fLaC");
+        flac += char((4 << 1) | 0x01);
+        flac += char((metadata.size() >> 16) & 0xFF);
+        flac += char((metadata.size() >> 8) & 0xFF);
+        flac += char(metadata.size() & 0xFF);
+        flac += metadata;
+        return flac;
+    }
+
+    void trackArtworkReadsApicFrame() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.mp3";
+        const QByteArray picture("fakepng");
+        QVERIFY(write(path, mp3WithApic(picture)));
+
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        const QString url = backend.embeddedArtwork(path);
+        QVERIFY(url.startsWith(QStringLiteral("data:image/png;base64,")));
+        QCOMPARE(QByteArray::fromBase64(url.mid(url.indexOf(',') + 1).toUtf8()), picture);
+    }
+
+    void trackArtworkReadsFlacMetadataBlockPicture() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.flac";
+
+        // FLAC picture block: big-endian width/height/depth/colors, then
+        // MIME length + MIME, then description length + description, then
+        // picture data length + data.
+        QByteArray block = QByteArray();
+        auto be32 = [&block](quint32 v) {
+            block += char((v >> 24) & 0xFF);
+            block += char((v >> 16) & 0xFF);
+            block += char((v >> 8) & 0xFF);
+            block += char(v & 0xFF);
+        };
+        be32(64);
+        be32(64);
+        be32(24);
+        be32(0);
+        const QByteArray mime = QByteArray("image/png");
+        be32(mime.size());
+        block += mime;
+        const QByteArray desc = QByteArray("Cover (front)");
+        be32(desc.size());
+        block += desc;
+        const QByteArray picture = QByteArray("fakepng");
+        be32(picture.size());
+        block += picture;
+
+        const QString comment = QStringLiteral("METADATA_BLOCK_PICTURE=%1")
+                                   .arg(QString(block.toBase64()));
+
+        QByteArray metadata = QByteArray();
+        metadata += char(1);
+        metadata += char(0);
+        metadata += char(0);
+        metadata += char(0); // one comment (LE u32)
+        const int len = comment.size();
+        metadata += char(len & 0xFF);
+        metadata += char((len >> 8) & 0xFF);
+        metadata += char((len >> 16) & 0xFF);
+        metadata += char((len >> 24) & 0xFF);
+        metadata += comment.toUtf8();
+
+        QByteArray flac = QByteArray("fLaC");
+        flac += char((4 << 1) | 0x01); // Vorbis comment block, last one
+        flac += char((metadata.size() >> 16) & 0xFF);
+        flac += char((metadata.size() >> 8) & 0xFF);
+        flac += char(metadata.size() & 0xFF);
+        flac += metadata;
+        QVERIFY(write(path, flac));
+
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        const QString url = backend.embeddedArtwork(path);
+        QVERIFY(url.startsWith(QStringLiteral("data:image/png;base64,")));
+        QCOMPARE(QByteArray::fromBase64(url.mid(url.indexOf(',') + 1).toUtf8()),
+                 QByteArray("fakepng"));
+    }
+
+    void trackTitleReadsMp3Title() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.mp3";
+        QVERIFY(write(path, mp3WithTit2(QByteArray("My Great Title"))));
+
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.trackTitle(path), QStringLiteral("My Great Title"));
+    }
+
+    void trackTitleReadsFlacTitle() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.flac";
+        QVERIFY(write(path, flacWithTitle(QStringLiteral("My FLAC Title"))));
+
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.trackTitle(path), QStringLiteral("My FLAC Title"));
+    }
+
+    void trackTitleReadsUtf16EncodedAsciiContent() {
+        // ffmpeg writes TIT2 frames with a UTF-16BE encoding byte but plain
+        // ASCII content — the parser must not decode it as UTF-16.
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.mp3";
+        QByteArray content = QByteArray(1, char(3));
+        content += QByteArray("Great Title");
+        content += char(0);
+        QByteArray frame = QByteArray("TIT2");
+        frame += synchSafeSize(content.size());
+        frame += char(0);
+        frame += char(0);
+        frame += content;
+        QByteArray tag = QByteArray("ID3");
+        tag += char(4);
+        tag += char(0);
+        tag += char(0);
+        tag += synchSafeSize(frame.size());
+        tag += frame;
+        QVERIFY(write(path, tag));
+
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.trackTitle(path), QStringLiteral("Great Title"));
+    }
+
+    void playerTrackTitlesAreReportedForTheAlbum() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        write(album + "/track-01.mp3", mp3WithTit2(QByteArray("First Track")));
+        write(album + "/track-02.flac", flacWithTitle(QStringLiteral("Second Track")));
+        write(album + "/track-03.flac", "x");
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+        QCOMPARE(backend.playerTrackTitles(),
+                 (QStringList{QStringLiteral("First Track"), QStringLiteral("Second Track"), QString()}));
+    }
+
+    void trackTitleIsEmptyWithoutTags() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.mp3";
+        QVERIFY(write(path, QByteArray("x")));
+
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        QVERIFY(backend.trackTitle(path).isEmpty());
+    }
+
+    void trackArtworkIsEmptyWithoutPicture() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/track.mp3";
+        QVERIFY(write(path, QByteArray("no art here")));
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        QVERIFY(backend.embeddedArtwork(path).isEmpty());
+    }
+
+    void playerLoadsArtworkWhenTheTrackIsSelected() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        const QString path = album + "/track.mp3";
+        QVERIFY(write(path, mp3WithApic(QByteArray("fakepng"))));
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        backend.setAlbumFolder(album);
+        QVERIFY(backend.playerArtwork().isEmpty());
+        backend.goToTrack(0);
+        QVERIFY(backend.playerArtwork().startsWith(QStringLiteral("data:image/png;base64,")));
+        backend.setAlbumFolder(QString());
+        QVERIFY(backend.playerArtwork().isEmpty());
+    }
+
     void windowPlayerTabShowsPlayerPanel() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -1764,6 +1997,8 @@ private slots:
         auto *playerPanel = item(window->contentItem(), "playerPanel");
         QVERIFY(ripPanel);
         QVERIFY(playerPanel);
+        QVERIFY(item(window->contentItem(), "playerArtworkTile"));
+        QVERIFY(item(window->contentItem(), "playerRemaining"));
         // The player is the Home screen: it opens on launch.
         QVERIFY(playerPanel->property("visible").toBool());
         QVERIFY(!ripPanel->property("visible").toBool());

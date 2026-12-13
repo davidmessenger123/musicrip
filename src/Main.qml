@@ -1025,6 +1025,41 @@ Item {
                     RowLayout {
                         anchors.fill: parent
                         spacing: 10
+                        Item {
+                            id: playerArtworkTile
+                            objectName: "playerArtworkTile"
+                            Layout.alignment: Qt.AlignVCenter
+                            width: 48
+                            height: 48
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: Material.roundedScale
+                                color: win.cardFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                clip: true
+                                Image {
+                                    id: playerArtworkImage
+                                    objectName: "playerArtworkImage"
+                                    anchors.centerIn: parent
+                                    width: 48
+                                    height: 48
+                                    source: backend.playerArtwork
+                                    fillMode: Image.PreserveAspectFit
+                                    visible: backend.playerArtwork !== ""
+                                }
+                                Image {
+                                    id: playerArtworkFallback
+                                    objectName: "playerArtworkFallback"
+                                    anchors.centerIn: parent
+                                    width: 22
+                                    height: 22
+                                    source: "qrc:/musicrip.svg"
+                                    opacity: 0.45
+                                    visible: backend.playerArtwork === ""
+                                }
+                            }
+                        }
                         Label {
                             text: qsTr("Album")
                             width: 80
@@ -1151,6 +1186,15 @@ Item {
                             font.pixelSize: 13
                             font.family: "monospace"
                         }
+                        Label {
+                            id: playerRemaining
+                            objectName: "playerRemaining"
+                            text: backend.playerDuration > 0 ? "-" + win.formatTime(backend.playerDuration - backend.playerPosition)
+                                  : "—"
+                            color: theme.colors.muted
+                            font.pixelSize: 13
+                            font.family: "monospace"
+                        }
                     }
                 }
 
@@ -1262,6 +1306,9 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: {
+                                    var title = backend.playerTrackTitles[index];
+                                    if (title && title.length > 0)
+                                        return title;
                                     var parts = modelData.split("/");
                                     var name = parts[parts.length - 1];
                                     return name;

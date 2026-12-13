@@ -51,12 +51,14 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList burnOrder READ burnOrder NOTIFY burnOrderChanged)     // the disk album's tracks in the selected burn order
     Q_PROPERTY(QStringList trackTitles READ trackTitles NOTIFY trackTitlesChanged)
     Q_PROPERTY(QStringList playerTracks READ playerTracks NOTIFY playerTracksChanged)
+    Q_PROPERTY(QStringList playerTrackTitles READ playerTrackTitles NOTIFY playerTrackTitlesChanged)
     Q_PROPERTY(int playerIndex READ playerIndex NOTIFY playerIndexChanged)
     Q_PROPERTY(QString playerState READ playerState NOTIFY playerStateChanged)
     Q_PROPERTY(qreal playerPosition READ playerPosition NOTIFY playerPositionChanged)
     Q_PROPERTY(qreal playerDuration READ playerDuration NOTIFY playerDurationChanged)
     Q_PROPERTY(qreal playerVolume READ playerVolume NOTIFY playerVolumeChanged)
     Q_PROPERTY(bool playerMuted READ playerMuted NOTIFY playerMutedChanged)
+    Q_PROPERTY(QString playerArtwork READ playerArtwork NOTIFY playerArtworkChanged)
     Q_PROPERTY(bool playerShuffle READ playerShuffle NOTIFY playerShuffleChanged)
     Q_PROPERTY(QString playerRepeat READ playerRepeat NOTIFY playerRepeatChanged)
     Q_PROPERTY(QString playerError READ playerError NOTIFY playerErrorChanged)
@@ -68,7 +70,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.9.2",
+                     QString currentVersion = "0.10.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -102,6 +104,7 @@ public:
     Q_INVOKABLE double durationFor(const QString &path) const { return m_trackDurations.value(path, -1.0); }
     QStringList trackTitles() const { return m_trackTitles; }
     QStringList playerTracks() const { return m_playerTracks; }
+    QStringList playerTrackTitles() const { return m_playerTrackTitles; }
     int playerIndex() const { return m_playerIndex; }
     QString playerState() const { return m_playerState; }
     qreal playerPosition() const { return m_playerPosition; }
@@ -111,11 +114,16 @@ public:
     bool playerShuffle() const { return m_playerShuffle; }
     QString playerRepeat() const { return m_playerRepeat; }
     QString playerError() const { return m_playerError; }
+    QString playerArtwork() const { return m_playerArtwork; }
+    QString trackTitle(const QString &path) const;
     Q_INVOKABLE QString tocString() const;
 
     // Test-visible pure helpers so paths/filenames can be checked directly.
     static QString albumFolderPath(const QString &musicFolder, const QString &artist, const QString &album);
     static QString trackFileName(int trackIndex, const QString &title, const QString &format);
+
+    // Pure helper, kept test-visible: embedded artwork of a single track.
+    QString embeddedArtwork(const QString &path) const;
 
     // Pure helpers for the update check, kept test-visible.
     static bool isNewerVersion(const QString &latest, const QString &current);
@@ -195,9 +203,12 @@ signals:
     void playerShuffleChanged();
     void playerRepeatChanged();
     void playerErrorChanged();
+    void playerArtworkChanged();
+    void playerTrackTitlesChanged();
 
 private:
     void refreshDevicesValue();
+    void loadArtwork(const QString &path);
     QStringList findDevices() const;
     void setStatus(QString status, QString text);
     void fail(QString message);
@@ -280,6 +291,7 @@ private:
     QMediaPlayer m_player;
     QAudioOutput m_audioOutput;
     QStringList m_playerTracks;
+    QStringList m_playerTrackTitles;
     int m_playerIndex = -1;
     QString m_playerState = "stopped"; // stopped | playing | paused
     qreal m_playerPosition = 0.0;
@@ -289,6 +301,7 @@ private:
     bool m_playerShuffle = false;
     QString m_playerRepeat = "off";    // off | all | one
     QString m_playerError;
+    QString m_playerArtwork;
 
 
     QTemporaryDir m_tmp;
