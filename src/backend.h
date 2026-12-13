@@ -6,7 +6,6 @@
 #include <QList>
 #include <QPair>
 #include <QMap>
-#include <functional>
 #include <QObject>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -72,7 +71,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.11.0",
+                     QString currentVersion = "0.11.1",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -131,7 +130,9 @@ public:
 
     // Pure helpers for the player cover lookup, kept test-visible.
     static QString releaseSearchUrl(const QString &album);
-    static QString findReleaseMbid(const QString &searchJson, int trackCount, QStringList &trackTitles);
+    static QString releaseLookupUrl(const QString &mbid);
+    static QString findReleaseMbid(const QString &searchJson, int trackCount);
+    static QStringList releaseTrackTitles(const QString &lookupJson, int trackCount);
     static QString pickFrontThumbnailUrl(const QString &caaJson);
     static QString imageDataUrl(const QByteArray &bytes);
 
@@ -249,6 +250,11 @@ private:
     int shuffleTracks() const;
     void setCoverState(const QString &state);
     void resetFetchedAlbumData();
+    QNetworkReply *networkGet(const QString &url);
+    void startCoverSearch(const QString &album, const QString &folderName, int trackCount, int attempt);
+    void startReleaseLookup(const QString &album, int trackCount, const QString &mbid, int attempt);
+    void startCoverIndex(const QString &album, const QString &mbid, int attempt);
+    void startCoverDownload(const QString &album, const QString &imageUrl);
 
     QString m_musicFolder;
     QString m_ripCommand;

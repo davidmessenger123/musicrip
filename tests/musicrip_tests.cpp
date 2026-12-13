@@ -1976,6 +1976,7 @@ private slots:
         const QString url = Backend::releaseSearchUrl(QStringLiteral("Test Album"));
         QVERIFY(url.startsWith(QStringLiteral("https://musicbrainz.org/ws/2/release?")));
         QVERIFY(url.contains(QStringLiteral("fmt=json")));
+        QVERIFY(url.contains(QStringLiteral("inc=media")));
         QVERIFY(url.contains(QStringLiteral("query=release:")));
         QVERIFY(url.contains(QStringLiteral("Test")));
     }
@@ -1983,32 +1984,59 @@ private slots:
     void findReleaseMbidSelectsMediaMatchingTrackCount() {
         const QString json = QStringLiteral(
             "{\"releases\":["
-            "{\"id\":\"first-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":2,\"tracks\":[{\"title\":\"A\"},{\"title\":\"B\"}]}]},"
-            "{\"id\":\"second-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":3,\"tracks\":[{\"title\":\"X\"},{\"title\":\"Y\"},{\"title\":\"Z\"}]}]}"
+            "{\"id\":\"first-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":2}]},"
+            "{\"id\":\"second-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":3}]}"
             "]}");
-        QStringList titles;
-        const QString mbid = Backend::findReleaseMbid(json, 3, titles);
+        const QString mbid = Backend::findReleaseMbid(json, 3);
         QCOMPARE(mbid, QString("second-mbid"));
-        QCOMPARE(titles, (QStringList{QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z")}));
     }
 
     void findReleaseMbidFallsBackToTheFirstRelease() {
         const QString json = QStringLiteral(
             "{\"releases\":["
-            "{\"id\":\"first-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":2,\"tracks\":[{\"title\":\"A\"},{\"title\":\"B\"}]}]}"
+            "{\"id\":\"first-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":2}]}"
             "]}");
-        QStringList titles;
-        const QString mbid = Backend::findReleaseMbid(json, 3, titles);
+        const QString mbid = Backend::findReleaseMbid(json, 3);
         QCOMPARE(mbid, QString("first-mbid"));
-        QCOMPARE(titles.size(), 3);
-        QCOMPARE(titles.at(0), QString("A"));
-        QCOMPARE(titles.at(2), QString());  // track without a title stays blank
     }
 
     void findReleaseMbidReturnsEmptyOnGarbageOrNoReleases() {
-        QStringList titles;
-        QCOMPARE(Backend::findReleaseMbid(QStringLiteral("not json"), 2, titles), QString());
-        QCOMPARE(Backend::findReleaseMbid(QStringLiteral("{\"releases\":[]}"), 2, titles), QString());
+        QCOMPARE(Backend::findReleaseMbid(QStringLiteral("not json"), 2), QString());
+        QCOMPARE(Backend::findReleaseMbid(QStringLiteral("{\"releases\":[]}"), 2), QString());
+    }
+
+    void releaseLookupUrlBuildsTheReleaseQuery() {
+        const QString url = Backend::releaseLookupUrl(QStringLiteral("76df3287-6cda-33eb-8e9a-044b5e15ffdd"));
+        QVERIFY(url.contains(QStringLiteral("https://musicbrainz.org/ws/2/release/76df3287-6cda-33eb-8e9a-044b5e15ffdd")));
+        QVERIFY(url.contains(QStringLiteral("inc=recordings")));
+        QVERIFY(url.contains(QStringLiteral("fmt=json")));
+    }
+
+    void releaseTrackTitlesFlattensMediaTracks() {
+        const QString json = QStringLiteral(
+            "{\"media\":["
+            "{\"format\":\"CD\",\"disc-count\":1,\"track-count\":3,\"tracks\":[{\"title\":\"A\"},{\"title\":\"B\"},{\"title\":\"C\"}]},"
+            "{\"format\":\"CD\",\"disc-count\":1,\"track-count\":2,\"tracks\":[{\"title\":\"D\"},{\"title\":\"E\"}]}"
+            "]}");
+        const QStringList titles = Backend::releaseTrackTitles(json, 4);
+        QCOMPARE(titles, (QStringList{QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C"), QStringLiteral("D")}));
+    }
+
+    void releaseTrackTitlesPadsMissingTracks() {
+        const QString json = QStringLiteral(
+            "{\"media\":[{\"format\":\"CD\",\"track-count\":2,\"tracks\":[{\"title\":\"Only\"}]}]}");
+        const QStringList titles = Backend::releaseTrackTitles(json, 3);
+        QCOMPARE(titles.size(), 3);
+        QCOMPARE(titles.at(0), QString("Only"));
+        QCOMPARE(titles.at(1), QString());
+        QCOMPARE(titles.at(2), QString());
+    }
+
+    void releaseTrackTitlesReturnsEmptyForGarbageOrEmpty() {
+        const QStringList titles = Backend::releaseTrackTitles(QStringLiteral("not json"), 2);
+        QCOMPARE(titles.size(), 2);
+        QCOMPARE(titles.at(0), QString());
+        QCOMPARE(Backend::releaseTrackTitles(QStringLiteral("{\"releases\":[]}"), 1), (QStringList{QString()}));
     }
 
     void pickFrontThumbnailPrefersTheFrontImageAnd500Thumb() {

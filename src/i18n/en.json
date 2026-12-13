@@ -85,6 +85,8 @@
   "No match found — check the album name": "No match found — check the album name",
   "No cover art for this album": "No cover art for this album",
   "Cover download failed": "Cover download failed",
+  "Cover lookup failed — try again later": "Cover lookup failed — try again later",
+  "MusicBrainz is busy — try again later": "MusicBrainz is busy — try again later",
   "Choose where to rip to": "Choose where to rip to",
   "Where to rip to": "Where to rip to",
   "Browse": "Browse",

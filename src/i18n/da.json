@@ -85,6 +85,8 @@
   "No match found — check the album name": "Ingen match — tjek albumnavnet",
   "No cover art for this album": "Intet cover fundet for dette album",
   "Cover download failed": "Kunne ikke hente cover",
+  "Cover lookup failed — try again later": "Kunne ikke tjekke cover — prøv igen senere",
+  "MusicBrainz is busy — try again later": "MusicBrainz er optaget — prøv igen senere",
   "Choose where to rip to": "Vælg hvor filerne skal gemmes",
   "Where to rip to": "Hvor skal der gemmes?",
   "Browse": "Gennemse",

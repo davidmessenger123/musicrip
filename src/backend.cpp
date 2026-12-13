@@ -16,7 +16,9 @@
 #include <QUrl>
 #include <QRandomGenerator>
 #include <algorithm>
+#include <functional>
 #include <memory>
+#include <QTimer>
 
 namespace {
 
@@ -687,13 +689,21 @@ QString Backend::releaseSearchUrl(const QString &album) {
     query.addQueryItem(QStringLiteral("query"), QStringLiteral("release:\"%1\"").arg(album));
     query.addQueryItem(QStringLiteral("fmt"), QStringLiteral("json"));
     query.addQueryItem(QStringLiteral("limit"), QStringLiteral("5"));
-    query.addQueryItem(QStringLiteral("inc"), QStringLiteral("artist-credits+media"));
+    query.addQueryItem(QStringLiteral("inc"), QStringLiteral("media"));
     url.setQuery(query.toString());
     return url.toString();
 }
 
-QString Backend::findReleaseMbid(const QString &searchJson, int trackCount, QStringList &trackTitles) {
-    trackTitles.clear();
+QString Backend::releaseLookupUrl(const QString &mbid) {
+    QUrl url(QStringLiteral("https://musicbrainz.org/ws/2/release/%1").arg(mbid));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("fmt"), QStringLiteral("json"));
+    query.addQueryItem(QStringLiteral("inc"), QStringLiteral("recordings"));
+    url.setQuery(query.toString());
+    return url.toString();
+}
+
+QString Backend::findReleaseMbid(const QString &searchJson, int trackCount) {
     const auto doc = QJsonDocument::fromJson(searchJson.toUtf8());
     if (doc.isNull())
         return QString();
@@ -723,27 +733,31 @@ QString Backend::findReleaseMbid(const QString &searchJson, int trackCount, QStr
     if (mbid.isEmpty())
         return QString();
 
-    const auto media = chosen.value("media").toArray();
-    QJsonObject cdMedia;
-    for (const auto &m : media) {
-        const auto med = m.toObject();
-        if (med.value("format").toString() == QStringLiteral("CD")
-            && med.value("track-count").toInt() == trackCount) {
-            cdMedia = med;
-            break;
+    return mbid;
+}
+
+QStringList Backend::releaseTrackTitles(const QString &lookupJson, int trackCount) {
+    QStringList titles;
+    titles.reserve(trackCount);
+    const auto doc = QJsonDocument::fromJson(lookupJson.toUtf8());
+    if (doc.isNull()) {
+        for (int i = 0; i < trackCount; ++i)
+            titles << QString();
+        return titles;
+    }
+    QStringList flat;
+    for (const auto &medRaw : doc.object().value("media").toArray()) {
+        for (const auto &raw : medRaw.toObject().value("tracks").toArray()) {
+            flat << raw.toObject().value("title").toString().trimmed();
         }
     }
-    if (cdMedia.isEmpty() && !media.isEmpty())
-        cdMedia = media.first().toObject();
-
-    const auto trackArray = cdMedia.value("tracks").toArray();
     for (int i = 0; i < trackCount; ++i) {
         QString title;
-        if (i < trackArray.size())
-            title = trackArray.at(i).toObject().value("title").toString().trimmed();
-        trackTitles << title;
+        if (i < flat.size())
+            title = flat.at(i);
+        titles << title;
     }
-    return mbid;
+    return titles;
 }
 
 QString Backend::pickFrontThumbnailUrl(const QString &caaJson) {
@@ -817,31 +831,36 @@ void Backend::fetchPlayerCover() {
     if (m_albumFolder.isEmpty() || m_playerTracks.isEmpty())
         return;
 
+    // Fetching a fresh set of titles — drop the previous ones even though the
+    // old artwork tile keeps what it showed until the fetch succeeds.
+    if (!m_playerLookupTitles.isEmpty()) {
+        m_playerLookupTitles.clear();
+        emit playerLookupTitlesChanged();
+    }
+
     const QString album = m_albumFolder;
     QString folderName = QDir(album).dirName();
     if (folderName.isEmpty())
         folderName = album;
-    const int trackCount = m_playerTracks.size();
+    startCoverSearch(album, folderName, m_playerTracks.size(), 0);
+}
 
+QNetworkReply *Backend::networkGet(const QString &url) {
+    QNetworkRequest req = QNetworkRequest(QUrl(url));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("User-Agent", QStringLiteral("MusicRip/%1").arg(m_currentVersion).toUtf8());
+    req.setRawHeader("Accept", "application/json");
+    return m_network.get(req);
+}
+
+void Backend::startCoverSearch(const QString &album, const QString &folderName, int trackCount, int attempt) {
     setCoverState(QStringLiteral("searching"));
     m_statusText = tr("Fetching cover…");
     emit statusTextChanged();
 
-    auto finish = [this](const QString &state, const QString &text) {
-        setCoverState(state);
-        m_statusText = text;
-        emit statusTextChanged();
-    };
-
-    // Step 1: MusicBrainz release search for the folder name
-    QNetworkRequest request = QNetworkRequest(QUrl(releaseSearchUrl(folderName)));
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setRawHeader("User-Agent", QStringLiteral("MusicRip/%1").arg(m_currentVersion).toUtf8());
-    request.setRawHeader("Accept", "application/json");
-
-    m_coverReply = m_network.get(request);
+    m_coverReply = networkGet(releaseSearchUrl(folderName));
     auto *reply1 = m_coverReply;
-    connect(m_coverReply, &QNetworkReply::finished, this, [this, album, trackCount, finish, reply1]() {
+    connect(m_coverReply, &QNetworkReply::finished, this, [this, album, folderName, trackCount, attempt, reply1]() {
         if (reply1 != m_coverReply) {
             reply1->deleteLater();
             return;
@@ -851,92 +870,171 @@ void Backend::fetchPlayerCover() {
             reply1->deleteLater();
             return;
         }
+        const int status = reply1->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool busy = status == 503 || status == 429;
         if (reply1->error() != QNetworkReply::NoError) {
-            finish(QStringLiteral("none"), tr("Lookup failed — check connection"));
             reply1->deleteLater();
+            if (attempt == 0 && busy) {
+                // One retry after a short delay — MusicBrainz is intermittently busy.
+                QTimer::singleShot(3000, [this, album, folderName, trackCount]() {
+                    if (album != m_albumFolder || m_coverReply)
+                        return;
+                    startCoverSearch(album, folderName, trackCount, 1);
+                });
+                return;
+            }
+            setCoverState(QStringLiteral("none"));
+            m_statusText = busy
+                ? tr("MusicBrainz is busy — try again later")
+                : tr("Lookup failed — check connection");
+            emit statusTextChanged();
             return;
         }
         const QString json = QString::fromUtf8(reply1->readAll());
         reply1->deleteLater();
-        QStringList titles;
-        const QString mbid = findReleaseMbid(json, trackCount, titles);
+        const QString mbid = findReleaseMbid(json, trackCount);
         if (mbid.isEmpty()) {
-            finish(QStringLiteral("none"), tr("No match found — check the album name"));
+            setCoverState(QStringLiteral("none"));
+            m_statusText = tr("No match found — check the album name");
+            emit statusTextChanged();
             return;
         }
+        startReleaseLookup(album, trackCount, mbid, 0);
+    });
+}
 
-        // Step 2: Cover Art Archive index for the release MBID
-        QNetworkRequest req2 = QNetworkRequest(QUrl(QStringLiteral("https://coverartarchive.org/release/%1").arg(mbid)));
-        req2.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        req2.setRawHeader("User-Agent", QStringLiteral("MusicRip/%1").arg(m_currentVersion).toUtf8());
-        req2.setRawHeader("Accept", "application/json");
-        m_coverReply = m_network.get(req2);
-        auto *reply2 = m_coverReply;
-        connect(m_coverReply, &QNetworkReply::finished, this, [this, album, titles, finish, reply2]() {
-            if (reply2 != m_coverReply) {
-                reply2->deleteLater();
+void Backend::startReleaseLookup(const QString &album, int trackCount, const QString &mbid, int attempt) {
+    m_coverReply = networkGet(releaseLookupUrl(mbid));
+    auto *replyLookup = m_coverReply;
+    connect(m_coverReply, &QNetworkReply::finished, this, [this, album, trackCount, mbid, attempt, replyLookup]() {
+        if (replyLookup != m_coverReply) {
+            replyLookup->deleteLater();
+            return;
+        }
+        m_coverReply = nullptr;
+        if (album != m_albumFolder) {
+            replyLookup->deleteLater();
+            return;
+        }
+        const int status = replyLookup->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool busy = status == 503 || status == 429;
+        if (replyLookup->error() != QNetworkReply::NoError) {
+            if (attempt == 0 && busy) {
+                replyLookup->deleteLater();
+                QTimer::singleShot(3000, [this, album, trackCount, mbid]() {
+                    if (album != m_albumFolder || m_coverReply)
+                        return;
+                    startReleaseLookup(album, trackCount, mbid, 1);
+                });
                 return;
             }
-            m_coverReply = nullptr;
-            if (album != m_albumFolder) {
-                reply2->deleteLater();
-                return;
-            }
-            if (reply2->error() != QNetworkReply::NoError) {
-                finish(QStringLiteral("none"), tr("Lookup failed — check connection"));
-                reply2->deleteLater();
-                return;
-            }
-            const QString json2 = QString::fromUtf8(reply2->readAll());
+            replyLookup->deleteLater();
+            // Best effort: the cover lookup proceeds even if the title lookup failed.
+            startCoverIndex(album, mbid, 0);
+            return;
+        }
+        const QString json = QString::fromUtf8(replyLookup->readAll());
+        replyLookup->deleteLater();
+        const QStringList titles = releaseTrackTitles(json, trackCount);
+        if (m_playerLookupTitles != titles) {
+            m_playerLookupTitles = titles;
+            emit playerLookupTitlesChanged();
+        }
+        // Best effort: the cover lookup proceeds even if the title lookup failed.
+        startCoverIndex(album, mbid, 0);
+    });
+}
+
+void Backend::startCoverIndex(const QString &album, const QString &mbid, int attempt) {
+    m_coverReply = networkGet(QStringLiteral("https://coverartarchive.org/release/%1").arg(mbid));
+    auto *reply2 = m_coverReply;
+    connect(m_coverReply, &QNetworkReply::finished, this, [this, album, mbid, attempt, reply2]() {
+        if (reply2 != m_coverReply) {
             reply2->deleteLater();
-            const QString imageUrl = pickFrontThumbnailUrl(json2);
-            if (imageUrl.isEmpty()) {
-                finish(QStringLiteral("none"), tr("No cover art for this album"));
+            return;
+        }
+        m_coverReply = nullptr;
+        if (album != m_albumFolder) {
+            reply2->deleteLater();
+            return;
+        }
+        const int status2 = reply2->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool busy = status2 == 503 || status2 == 429;
+        if (reply2->error() != QNetworkReply::NoError) {
+            if (attempt == 0 && busy) {
+                reply2->deleteLater();
+                QTimer::singleShot(3000, [this, album, mbid]() {
+                    if (album != m_albumFolder || m_coverReply)
+                        return;
+                    startCoverIndex(album, mbid, 1);
+                });
                 return;
             }
+            reply2->deleteLater();
+            setCoverState(QStringLiteral("none"));
+            if (status2 == 404) {
+                m_statusText = tr("No cover art for this album");
+            } else if (busy) {
+                m_statusText = tr("Cover lookup failed — try again later");
+            } else {
+                m_statusText = tr("Lookup failed — check connection");
+            }
+            emit statusTextChanged();
+            return;
+        }
+        const QString json2 = QString::fromUtf8(reply2->readAll());
+        reply2->deleteLater();
+        const QString imageUrl = pickFrontThumbnailUrl(json2);
+        if (imageUrl.isEmpty()) {
+            setCoverState(QStringLiteral("none"));
+            m_statusText = tr("No cover art for this album");
+            emit statusTextChanged();
+            return;
+        }
+        startCoverDownload(album, imageUrl);
+    });
+}
 
-            // Step 3: download the image bytes
-            QNetworkRequest req3 = QNetworkRequest(QUrl(imageUrl));
-            req3.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-            req3.setRawHeader("User-Agent", QStringLiteral("MusicRip/%1").arg(m_currentVersion).toUtf8());
-            m_coverReply = m_network.get(req3);
-            auto *reply3 = m_coverReply;
-            connect(m_coverReply, &QNetworkReply::finished, this, [this, album, titles, finish, reply3]() {
-                if (reply3 != m_coverReply) {
-                    reply3->deleteLater();
-                    return;
-                }
-                m_coverReply = nullptr;
-                if (album != m_albumFolder) {
-                    reply3->deleteLater();
-                    return;
-                }
-                if (reply3->error() != QNetworkReply::NoError) {
-                    finish(QStringLiteral("none"), tr("Cover download failed"));
-                    reply3->deleteLater();
-                    return;
-                }
-                const QString dataUrl = imageDataUrl(reply3->readAll());
-                reply3->deleteLater();
-                if (dataUrl.isEmpty()) {
-                    finish(QStringLiteral("none"), tr("Cover download failed"));
-                    return;
-                }
-                m_playerCoverUrl = dataUrl;
-                m_fetchedAlbumPath = m_albumFolder;
-                if (m_playerLookupTitles != titles) {
-                    m_playerLookupTitles = titles;
-                    emit playerLookupTitlesChanged();
-                }
-                setCoverState(QStringLiteral("found"));
-                m_statusText = tr("Cover fetched");
-                emit statusTextChanged();
-                const QString path = m_playerIndex >= 0 && m_playerIndex < m_playerTracks.size()
-                                     ? m_playerTracks.at(m_playerIndex)
-                                     : QString();
-                loadArtwork(path);
-            });
-        });
+void Backend::startCoverDownload(const QString &album, const QString &imageUrl) {
+    QNetworkRequest req3 = QNetworkRequest(QUrl(imageUrl));
+    req3.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req3.setRawHeader("User-Agent", QStringLiteral("MusicRip/%1").arg(m_currentVersion).toUtf8());
+    m_coverReply = m_network.get(req3);
+    auto *reply3 = m_coverReply;
+    connect(m_coverReply, &QNetworkReply::finished, this, [this, album, reply3]() {
+        if (reply3 != m_coverReply) {
+            reply3->deleteLater();
+            return;
+        }
+        m_coverReply = nullptr;
+        if (album != m_albumFolder) {
+            reply3->deleteLater();
+            return;
+        }
+        if (reply3->error() != QNetworkReply::NoError) {
+            setCoverState(QStringLiteral("none"));
+            m_statusText = tr("Cover download failed");
+            emit statusTextChanged();
+            reply3->deleteLater();
+            return;
+        }
+        const QString dataUrl = imageDataUrl(reply3->readAll());
+        reply3->deleteLater();
+        if (dataUrl.isEmpty()) {
+            setCoverState(QStringLiteral("none"));
+            m_statusText = tr("Cover download failed");
+            emit statusTextChanged();
+            return;
+        }
+        m_playerCoverUrl = dataUrl;
+        m_fetchedAlbumPath = m_albumFolder;
+        setCoverState(QStringLiteral("found"));
+        m_statusText = tr("Cover fetched");
+        emit statusTextChanged();
+        const QString path = m_playerIndex >= 0 && m_playerIndex < m_playerTracks.size()
+                             ? m_playerTracks.at(m_playerIndex)
+                             : QString();
+        loadArtwork(path);
     });
 }
 
