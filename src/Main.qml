@@ -53,20 +53,23 @@ ApplicationWindow {
     Shortcut {
         sequence: "1"
         enabled: !win.busy && !win.textFocused
-        onActivated: backend.setMode("rip")
-    }
-    Shortcut {
-        sequence: "2"
-        enabled: !win.busy && !win.textFocused
         onActivated: {
-            backend.setMode("burn");
+            backend.setMode("player");
             backend.refreshAlbums();
         }
     }
     Shortcut {
+        sequence: "2"
+        enabled: !win.busy && !win.textFocused
+        onActivated: backend.setMode("rip")
+    }
+    Shortcut {
         sequence: "3"
         enabled: !win.textFocused
-        onActivated: backend.setMode("player")
+        onActivated: {
+            backend.setMode("burn");
+            backend.refreshAlbums();
+        }
     }
 
     function primaryAction() {
@@ -201,6 +204,38 @@ ApplicationWindow {
                 spacing: 3
 
                 Item {
+                    id: tabPlayer
+                    objectName: "tabPlayer"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    property bool hovered: false
+                    property bool active: backend.mode === "player"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 15
+                        color: tabPlayer.active ? theme.accent : (tabPlayer.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        text: qsTr("Home")
+                        font.bold: true
+                        font.pixelSize: 13
+                        color: tabPlayer.active ? theme.accentForeground : (tabPlayer.hovered ? theme.foreground : theme.colors.muted)
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                                                hoverEnabled: true
+                        onClicked: {
+                            backend.setMode("player");
+                            backend.refreshAlbums();
+                        }
+                        onEntered: tabPlayer.hovered = true
+                        onExited: tabPlayer.hovered = false
+                    }
+                }
+Item {
                     id: tabRip
                     objectName: "tabRip"
                     Layout.fillWidth: true
@@ -263,39 +298,7 @@ ApplicationWindow {
                     }
                 }
 
-                Item {
-                    id: tabPlayer
-                    objectName: "tabPlayer"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 36
-                    property bool hovered: false
-                    property bool active: backend.mode === "player"
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 15
-                        color: tabPlayer.active ? theme.accent : (tabPlayer.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
-                        Behavior on color { ColorAnimation { duration: 150 } }
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        text: qsTr("Player")
-                        font.bold: true
-                        font.pixelSize: 13
-                        color: tabPlayer.active ? theme.accentForeground : (tabPlayer.hovered ? theme.foreground : theme.colors.muted)
-                        Behavior on color { ColorAnimation { duration: 150 } }
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                                                hoverEnabled: true
-                        onClicked: {
-                            backend.setMode("player");
-                            backend.refreshAlbums();
-                        }
-                        onEntered: tabPlayer.hovered = true
-                        onExited: tabPlayer.hovered = false
-                    }
-                }
-            }
+                            }
         }
 
         Item {
@@ -1415,9 +1418,9 @@ ApplicationWindow {
                 readonly property var hints: [
                     { keys: "Space", text: qsTr("Scan, rip or burn") },
                     { keys: "?", text: qsTr("Show or hide the shortcuts") },
-                    { keys: "1", text: qsTr("Rip mode") },
-                    { keys: "2", text: qsTr("Burn mode") },
-                    { keys: "3", text: qsTr("Player mode") },
+                    { keys: "1", text: qsTr("Home mode") },
+                    { keys: "2", text: qsTr("Rip mode") },
+                    { keys: "3", text: qsTr("Burn mode") },
                     { keys: "Q", text: qsTr("Quit") }
                 ]
                 Repeater {

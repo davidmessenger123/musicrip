@@ -70,8 +70,6 @@
   "Pause": "Pause",
   "Play": "Play",
   "Playing": "Playing",
-  "Player": "Player",
-  "Player mode": "Player mode",
   "Previous": "Previous",
   "Repeat: all": "Repeat: all",
   "Repeat: off": "Repeat: off",
@@ -89,5 +87,7 @@
   "Standard": "Standard",
   "Low": "Low",
   "%1 already exists — choose another album name": "%1 already exists — choose another album name",
-  "%1 tracks": "%1 tracks"
+  "%1 tracks": "%1 tracks",
+  "Home": "Home",
+  "Home mode": "Home mode"
 }

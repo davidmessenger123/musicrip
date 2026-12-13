@@ -70,8 +70,6 @@
   "Pause": "Pause",
   "Play": "Afspil",
   "Playing": "Afspilles",
-  "Player": "Afspiller",
-  "Player mode": "Afspillertilstand",
   "Previous": "Forrige",
   "Repeat: all": "Gentag: ALT",
   "Repeat: off": "Gentag: FRA",
@@ -89,5 +87,7 @@
   "Standard": "Standard",
   "Low": "Lav",
   "%1 already exists — choose another album name": "%1 findes allerede — vælg et andet albumnavn",
-  "%1 tracks": "%1 spor"
+  "%1 tracks": "%1 spor",
+  "Home": "Hjem",
+  "Home mode": "Hjem-tilstand"
 }

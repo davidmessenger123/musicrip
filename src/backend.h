@@ -68,7 +68,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.8.0",
+                     QString currentVersion = "0.9.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -237,7 +237,7 @@ private:
     QNetworkReply *m_updateReply = nullptr;
     QString m_sourceDir;
 
-    QString m_mode = "rip";
+    QString m_mode = "player";
     QString m_device;
     QString m_albumName;
     QString m_format = "flac";

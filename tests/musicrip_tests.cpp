@@ -392,22 +392,30 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // Space scans with no device: status goes red with the reason.
+        // The player (Home) panel is the default page.
+        QVERIFY(item(window->contentItem(), "tabRip"));
+        QVERIFY(item(window->contentItem(), "tabBurn"));
+        QVERIFY(item(window->contentItem(), "tabPlayer"));
+        QVERIFY(backend.mode() == QStringLiteral("player"));
+        auto *playerPanel = item(window->contentItem(), "playerPanel");
+        QVERIFY(playerPanel);
+        QVERIFY(playerPanel->property("visible").toBool());
+        auto *burnPanel = item(window->contentItem(), "burnPanel");
+        QVERIFY(burnPanel);
+        QVERIFY(!burnPanel->property("visible").toBool());
+        auto *ripPanel = item(window->contentItem(), "ripPanel");
+        QVERIFY(ripPanel);
+        QVERIFY(!ripPanel->property("visible").toBool());
+
+        // Switch to the Rip screen, then Space scans with no device:
+        // status goes red with the reason.
+        QTest::keyClick(window, '2');
+        QTRY_COMPARE(backend.mode(), QString("rip"));
         auto *status = item(window->contentItem(), "status");
         QVERIFY(status);
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_COMPARE(backend.status(), QString("error"));
         QVERIFY(status->property("text").toString().contains(QStringLiteral("No CD drive")));
-
-        // The two panels exist; the rip panel is the default page.
-        QVERIFY(item(window->contentItem(), "tabRip"));
-        QVERIFY(item(window->contentItem(), "tabBurn"));
-        auto *ripPanel = item(window->contentItem(), "ripPanel");
-        QVERIFY(ripPanel);
-        QVERIFY(ripPanel->property("visible").toBool());
-        auto *burnPanel = item(window->contentItem(), "burnPanel");
-        QVERIFY(burnPanel);
-        QVERIFY(!burnPanel->property("visible").toBool());
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');
@@ -451,6 +459,8 @@ private slots:
         QVERIFY(ripButton);
         QVERIFY(!ripButton->property("enabled").toBool());
 
+        QTest::keyClick(window, '2');  // Rip is the mode that scans/rips
+        QTRY_COMPARE(backend.mode(), QString("rip"));
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_COMPARE(backend.status(), QString("scanned"));
         QTRY_COMPARE(ripButton->property("enabled").toBool(), true);
@@ -477,6 +487,9 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        backend.setMode("rip");
+        QTRY_COMPARE(backend.mode(), QString("rip"));
 
         auto *qualityRow = item(window->contentItem(), "mp3QualityRow");
         QVERIFY(qualityRow);
@@ -559,6 +572,8 @@ private slots:
         QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
 
+        QTest::keyClick(window, '2');  // Rip is the mode that scans/rips
+        QTRY_COMPARE(backend.mode(), QString("rip"));
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_COMPARE(backend.status(), QString("scanned"));
 
@@ -1749,10 +1764,16 @@ private slots:
         auto *playerPanel = item(window->contentItem(), "playerPanel");
         QVERIFY(ripPanel);
         QVERIFY(playerPanel);
-        QVERIFY(ripPanel->property("visible").toBool());
-        QVERIFY(!playerPanel->property("visible").toBool());
+        // The player is the Home screen: it opens on launch.
+        QVERIFY(playerPanel->property("visible").toBool());
+        QVERIFY(!ripPanel->property("visible").toBool());
 
-        QTest::keyClick(window, '3');
+        QTest::keyClick(window, '2');
+        QTRY_COMPARE(backend.mode(), QString("rip"));
+        QTRY_VERIFY(ripPanel->property("visible").toBool());
+        QTRY_VERIFY(!playerPanel->property("visible").toBool());
+
+        QTest::keyClick(window, '1');
         QTRY_COMPARE(backend.mode(), QString("player"));
         QTRY_VERIFY(playerPanel->property("visible").toBool());
         QTRY_VERIFY(!ripPanel->property("visible").toBool());
