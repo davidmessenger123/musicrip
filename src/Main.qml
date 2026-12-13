@@ -1088,6 +1088,18 @@ Item {
                             Material.roundedScale: theme.radius
                             onClicked: backend.refreshAlbums()
                         }
+                        Button {
+                            objectName: "playerFetchCoverButton"
+                            text: backend.playerCoverState === "searching"
+                                  ? qsTr("Fetching cover…")
+                                  : qsTr("Fetch cover")
+                            enabled: !win.busy
+                                     && backend.albumFolder !== ""
+                                     && backend.playerTracks.length > 0
+                                     && backend.playerCoverState !== "searching"
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.fetchPlayerCover()
+                        }
                     }
                 }
 
@@ -1309,6 +1321,11 @@ Item {
                                     var title = backend.playerTrackTitles[index];
                                     if (title && title.length > 0)
                                         return title;
+                                    if (index < backend.playerLookupTitles.length) {
+                                        var fetched = backend.playerLookupTitles[index];
+                                        if (fetched && fetched.length > 0)
+                                            return fetched;
+                                    }
                                     var parts = modelData.split("/");
                                     var name = parts[parts.length - 1];
                                     return name;

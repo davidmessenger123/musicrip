@@ -23,7 +23,7 @@
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("musicrip");
-    app.setApplicationVersion("0.10.0");
+    app.setApplicationVersion("0.11.0");
 
     // Matches the window to musicrip.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers

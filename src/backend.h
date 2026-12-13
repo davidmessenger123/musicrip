@@ -62,6 +62,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool playerShuffle READ playerShuffle NOTIFY playerShuffleChanged)
     Q_PROPERTY(QString playerRepeat READ playerRepeat NOTIFY playerRepeatChanged)
     Q_PROPERTY(QString playerError READ playerError NOTIFY playerErrorChanged)
+    Q_PROPERTY(QString playerCoverState READ playerCoverState NOTIFY playerCoverStateChanged)
+    Q_PROPERTY(QStringList playerLookupTitles READ playerLookupTitles NOTIFY playerLookupTitlesChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr,
@@ -70,7 +72,7 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.10.0",
+                     QString currentVersion = "0.11.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -115,6 +117,8 @@ public:
     QString playerRepeat() const { return m_playerRepeat; }
     QString playerError() const { return m_playerError; }
     QString playerArtwork() const { return m_playerArtwork; }
+    QString playerCoverState() const { return m_playerCoverState; }
+    QStringList playerLookupTitles() const { return m_playerLookupTitles; }
     QString trackTitle(const QString &path) const;
     Q_INVOKABLE QString tocString() const;
 
@@ -124,6 +128,12 @@ public:
 
     // Pure helper, kept test-visible: embedded artwork of a single track.
     QString embeddedArtwork(const QString &path) const;
+
+    // Pure helpers for the player cover lookup, kept test-visible.
+    static QString releaseSearchUrl(const QString &album);
+    static QString findReleaseMbid(const QString &searchJson, int trackCount, QStringList &trackTitles);
+    static QString pickFrontThumbnailUrl(const QString &caaJson);
+    static QString imageDataUrl(const QByteArray &bytes);
 
     // Pure helpers for the update check, kept test-visible.
     static bool isNewerVersion(const QString &latest, const QString &current);
@@ -142,6 +152,7 @@ public:
     Q_INVOKABLE void startRip();
     Q_INVOKABLE void refreshAlbums();
     Q_INVOKABLE void setAlbumFolder(QString path);
+    Q_INVOKABLE void fetchPlayerCover();
     Q_INVOKABLE void moveBurnTrack(int from, int to);
     Q_INVOKABLE void setBurnSpeed(QString speed);
     Q_INVOKABLE void startBurn();
@@ -205,6 +216,8 @@ signals:
     void playerErrorChanged();
     void playerArtworkChanged();
     void playerTrackTitlesChanged();
+    void playerCoverStateChanged();
+    void playerLookupTitlesChanged();
 
 private:
     void refreshDevicesValue();
@@ -234,6 +247,8 @@ private:
     void rebuildPlayerTracks();
     void handleTrackEnd();
     int shuffleTracks() const;
+    void setCoverState(const QString &state);
+    void resetFetchedAlbumData();
 
     QString m_musicFolder;
     QString m_ripCommand;
@@ -302,6 +317,11 @@ private:
     QString m_playerRepeat = "off";    // off | all | one
     QString m_playerError;
     QString m_playerArtwork;
+    QString m_playerCoverState = "idle";     // idle | searching | found | none
+    QStringList m_playerLookupTitles;         // album-scoped titles from the MusicBrainz lookup
+    QString m_playerCoverUrl;                 // album-scoped fetched artwork (data URL)
+    QString m_fetchedAlbumPath;                // the album the fetched data belongs to
+    QNetworkReply *m_coverReply = nullptr;
 
 
     QTemporaryDir m_tmp;

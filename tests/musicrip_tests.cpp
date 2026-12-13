@@ -1972,6 +1972,100 @@ private slots:
         QVERIFY(backend.playerArtwork().isEmpty());
     }
 
+    void releaseSearchUrlBuildsTheAlbumQuery() {
+        const QString url = Backend::releaseSearchUrl(QStringLiteral("Test Album"));
+        QVERIFY(url.startsWith(QStringLiteral("https://musicbrainz.org/ws/2/release?")));
+        QVERIFY(url.contains(QStringLiteral("fmt=json")));
+        QVERIFY(url.contains(QStringLiteral("query=release:")));
+        QVERIFY(url.contains(QStringLiteral("Test")));
+    }
+
+    void findReleaseMbidSelectsMediaMatchingTrackCount() {
+        const QString json = QStringLiteral(
+            "{\"releases\":["
+            "{\"id\":\"first-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":2,\"tracks\":[{\"title\":\"A\"},{\"title\":\"B\"}]}]},"
+            "{\"id\":\"second-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":3,\"tracks\":[{\"title\":\"X\"},{\"title\":\"Y\"},{\"title\":\"Z\"}]}]}"
+            "]}");
+        QStringList titles;
+        const QString mbid = Backend::findReleaseMbid(json, 3, titles);
+        QCOMPARE(mbid, QString("second-mbid"));
+        QCOMPARE(titles, (QStringList{QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z")}));
+    }
+
+    void findReleaseMbidFallsBackToTheFirstRelease() {
+        const QString json = QStringLiteral(
+            "{\"releases\":["
+            "{\"id\":\"first-mbid\",\"media\":[{\"format\":\"CD\",\"track-count\":2,\"tracks\":[{\"title\":\"A\"},{\"title\":\"B\"}]}]}"
+            "]}");
+        QStringList titles;
+        const QString mbid = Backend::findReleaseMbid(json, 3, titles);
+        QCOMPARE(mbid, QString("first-mbid"));
+        QCOMPARE(titles.size(), 3);
+        QCOMPARE(titles.at(0), QString("A"));
+        QCOMPARE(titles.at(2), QString());  // track without a title stays blank
+    }
+
+    void findReleaseMbidReturnsEmptyOnGarbageOrNoReleases() {
+        QStringList titles;
+        QCOMPARE(Backend::findReleaseMbid(QStringLiteral("not json"), 2, titles), QString());
+        QCOMPARE(Backend::findReleaseMbid(QStringLiteral("{\"releases\":[]}"), 2, titles), QString());
+    }
+
+    void pickFrontThumbnailPrefersTheFrontImageAnd500Thumb() {
+        const QString json = QStringLiteral(
+            "{\"images\":["
+            "{\"front\":false,\"image\":\"http://example.com/back.jpg\",\"thumbnails\":{\"500\":\"http://example.com/back-500.jpg\"}},"
+            "{\"front\":true,\"image\":\"http://example.com/front.jpg\",\"thumbnails\":{\"500\":\"http://example.com/front-500.jpg\"}}"
+            "]}");
+        QCOMPARE(Backend::pickFrontThumbnailUrl(json), QString("http://example.com/front-500.jpg"));
+
+        // No front flag: fall back to the first image and its image URL.
+        const QString json2 = QStringLiteral(
+            "{\"images\":[{\"front\":false,\"image\":\"http://example.com/img.jpg\"}]}");
+        QCOMPARE(Backend::pickFrontThumbnailUrl(json2), QString("http://example.com/img.jpg"));
+
+        QCOMPARE(Backend::pickFrontThumbnailUrl(QStringLiteral("not json")), QString());
+    }
+
+    void imageDataUrlDetectsMimeFromMagicBytes() {
+        QVERIFY(Backend::imageDataUrl(QByteArray::fromHex("89504E470D0A1A0A"))
+                    .startsWith(QStringLiteral("data:image/png;base64,")));
+        QVERIFY(Backend::imageDataUrl(QByteArray::fromHex("FFD8FF"))
+                    .startsWith(QStringLiteral("data:image/jpeg;base64,")));
+        QVERIFY(Backend::imageDataUrl(QByteArray("GIF87a"))
+                    .startsWith(QStringLiteral("data:image/gif;base64,")));
+        QVERIFY(Backend::imageDataUrl(QByteArray("RIFFxxxxWEBP"))
+                    .startsWith(QStringLiteral("data:image/webp;base64,")));
+        QVERIFY(Backend::imageDataUrl(QByteArray("???"))
+                    .startsWith(QStringLiteral("data:image/jpeg;base64,")));
+        QVERIFY(Backend::imageDataUrl(QByteArray()).isEmpty());
+    }
+
+    void playerCoverFetchStatesStartIdleAndClearOnAlbumChange() {
+        QTemporaryDir dir;
+        const QString album = dir.path() + "/Music" + QLatin1Char('/') + "Test Album";
+        QDir().mkpath(album);
+        QVERIFY(write(album + "/track-01.mp3", QByteArray("x")));
+
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.playerCoverState(), QString("idle"));
+        QCOMPARE(backend.playerLookupTitles(), QStringList());
+
+        backend.setAlbumFolder(album);
+        QCOMPARE(backend.playerCoverState(), QString("idle"));
+        QCOMPARE(backend.playerLookupTitles(), QStringList());
+
+        backend.setAlbumFolder(QString());
+        QCOMPARE(backend.playerCoverState(), QString("idle"));
+        QCOMPARE(backend.playerLookupTitles(), QStringList());
+    }
+
+    void fetchPlayerCoverIsANoOpWithoutAnAlbum() {
+        Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
+        backend.fetchPlayerCover(); // must not touch the network
+        QCOMPARE(backend.playerCoverState(), QString("idle"));
+    }
+
     void windowPlayerTabShowsPlayerPanel() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
