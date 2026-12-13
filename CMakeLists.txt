@@ -22,6 +22,8 @@ target_link_libraries(musicrip_core PUBLIC
 target_compile_options(musicrip_core PUBLIC -Wall -Wextra)
 
 add_executable(musicrip src/main.cpp src/resources.qrc)
+# The app needs to know which folder its bin/update lives in to self-update.
+target_compile_definitions(musicrip PRIVATE MUSICRIP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(musicrip PRIVATE musicrip_core)
 
 # The tests load the real Main.qml, so they carry the resources too.

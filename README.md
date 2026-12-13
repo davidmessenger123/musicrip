@@ -90,11 +90,12 @@ release is newer, an **Update to `<tag>`** button appears in the status row; cli
 runs `bin/update` in the source folder (`git pull` → `bin/build` → `cmake --install build`),
 and once that finishes MusicRip quits and relaunches the freshly installed binary.
 
-The automatic update runs in the source folder the app was built from — by default
-`~/Work/musicrip` — so clone the repository there if you want the button to work. If the
-source folder is missing, or the update fails (a merge conflict, a build error), the status
-line reports the reason and the app keeps running; you can do the steps by hand (see
-[Update](#update) above) and relaunch.
+The automatic update runs in the source folder the app was built from — this build
+knows where it came from — so keep the clone of this repository where the app was built,
+and the button works. For binaries built without that information it falls back to
+`~/Work/musicrip`. If the source folder is missing, or the update fails (a merge conflict,
+a build error), the status line reports the reason and the app keeps running; you can
+do the steps by hand (see [Update](#update) above) and relaunch.
 
 The check itself is quiet: no button and no dialog when the latest release is not newer
 than the built version, and it fails silently when the network or GitHub is unreachable.

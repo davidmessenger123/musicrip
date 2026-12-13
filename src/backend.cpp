@@ -105,7 +105,8 @@ Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QStri
       m_burnCommand(burnCommand),
       m_ffprobeCommand(ffprobeCommand),
       m_currentVersion(currentVersion),
-      m_updateRepo(updateRepo) {
+      m_updateRepo(updateRepo),
+      m_sourceDir(QDir::homePath() + "/Work/musicrip") {
     m_tmp.setAutoRemove(true);
     m_process.setProcessChannelMode(QProcess::MergedChannels);
     connect(&m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus) {
