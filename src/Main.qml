@@ -118,41 +118,22 @@ ApplicationWindow {
             anchors.leftMargin: 26
             anchors.right: parent.right
             anchors.rightMargin: 26
-            height: 40
+            height: 48
             spacing: 14
 
-            Item {
-                Layout.alignment: Qt.AlignVCenter
-                width: 92
+            Rectangle {
+                id: logoTile
+                width: 48
                 height: 48
-                Rectangle {
-                    id: logoHaloOuter
-                    anchors.fill: parent
-                    radius: 24
-                    color: Qt.alpha(theme.accent, 0.12)
-                }
-                Rectangle {
-                    id: logoHalo
-                    anchors.fill: parent
-                    anchors.margins: 9
-                    radius: 19
-                    color: Qt.alpha(theme.accent, 0.22)
-                }
-                Rectangle {
-                    id: logoTile
+                radius: 13
+                color: win.cardFill
+                border.width: 1
+                border.color: win.accentSoftBorder
+                Image {
                     anchors.centerIn: parent
-                    width: 40
-                    height: 40
-                    radius: 12
-                    color: win.cardFill
-                    border.width: 1
-                    border.color: win.accentSoftBorder
-                    Image {
-                        anchors.centerIn: parent
-                        width: 23
-                        height: 23
-                        source: "qrc:/musicrip.svg"
-                    }
+                    width: 27
+                    height: 27
+                    source: "qrc:/musicrip.svg"
                 }
             }
 
