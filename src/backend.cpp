@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -77,11 +78,60 @@ QString wodimReason(const QString &output) {
     return QString();
 }
 
+// The human-readable reason from yt-dlp's output: its "ERROR:" line when
+// there is one (warnings and info lines come first), otherwise the first
+// non-empty line.
+QString youtubeReason(const QString &output) {
+    for (const QString &line : output.split('\n')) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.startsWith(QStringLiteral("ERROR:")))
+            continue;
+        const QString reason = trimmed.mid(QStringLiteral("ERROR:").size()).trimmed();
+        if (!reason.isEmpty())
+            return reason.left(200);
+    }
+    return output.trimmed().split('\n').value(0).trimmed().left(200);
+}
+
+// The yt-dlp arguments for downloading one video and converting it to MP3.
+QStringList ytDlpDownloadArgs(const QString &bitrate, const QString &outputTemplate, const QString &id) {
+    return {
+        QStringLiteral("--newline"),
+        QStringLiteral("--progress-template"), QStringLiteral("download:PCT=%(progress._percent_str)s"),
+        QStringLiteral("-x"),
+        QStringLiteral("--audio-format"), QStringLiteral("mp3"),
+        QStringLiteral("--audio-quality"), bitrate + QLatin1Char('K'),
+        QStringLiteral("--embed-metadata"),
+        QStringLiteral("--embed-thumbnail"),
+        QStringLiteral("--no-playlist"),
+        QStringLiteral("-o"), outputTemplate,
+        QStringLiteral("https://www.youtube.com/watch?v=") + id,
+    };
+}
+
+// A path that does not exist yet: the path itself, or "name (2).ext" etc.
+QString uniqueFilePath(const QString &path) {
+    if (!QFile::exists(path))
+        return path;
+    const int slash = path.lastIndexOf(QLatin1Char('/'));
+    const int dot = path.lastIndexOf(QLatin1Char('.'));
+    const bool hasExt = dot > slash;
+    const QString base = hasExt ? path.left(dot) : path;
+    const QString ext = hasExt ? path.mid(dot) : QString();
+    for (int n = 2; n < 1000; ++n) {
+        const QString candidate = QStringLiteral("%1 (%2)%3").arg(base).arg(n).arg(ext);
+        if (!QFile::exists(candidate))
+            return candidate;
+    }
+    return path;
+}
+
 } // namespace
 
 Backend::~Backend() {
     m_player.stop();
     m_cancel = true;
+    m_onOutput = nullptr;
     // Disconnect the probe slots before killing the probe: the finished signal
     // fires inside waitForFinished and would restart the probe on a dying object.
     QObject::disconnect(m_probeReadyReadConn);
@@ -100,7 +150,7 @@ Backend::~Backend() {
     }
 }
 
-Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QString ffmpegCommand, QString burnCommand, QString ffprobeCommand, QString currentVersion, QString updateRepo)
+Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QString ffmpegCommand, QString burnCommand, QString ffprobeCommand, QString ytDlpCommand, QString currentVersion, QString updateRepo)
     : QObject(parent),
       m_musicFolder(musicFolder),
       m_outputFolder(musicFolder),
@@ -108,17 +158,34 @@ Backend::Backend(QObject *parent, QString musicFolder, QString ripCommand, QStri
       m_ffmpegCommand(ffmpegCommand),
       m_burnCommand(burnCommand),
       m_ffprobeCommand(ffprobeCommand),
+      m_ytDlpCommand(ytDlpCommand),
       m_currentVersion(currentVersion),
       m_updateRepo(updateRepo),
       m_sourceDir(QDir::homePath() + "/Work/musicrip") {
     m_tmp.setAutoRemove(true);
     m_process.setProcessChannelMode(QProcess::MergedChannels);
+    connect(&m_process, &QProcess::readyRead, this, [this] {
+        const QByteArray chunk = m_process.readAll();
+        m_processOutput += chunk;
+        if (m_onOutput)
+            m_onOutput(QString::fromLocal8Bit(chunk));
+    });
     connect(&m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus) {
         m_cancel = false;
+        m_processOutput += m_process.readAll();
+        m_onOutput = nullptr;
         const auto done = m_onDone;
         m_onDone = nullptr;
         if (done)
-            done(exitCode, QString::fromLocal8Bit(m_process.readAll()));
+            done(exitCode, QString::fromLocal8Bit(m_processOutput));
+    });
+    connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        m_onOutput = nullptr;
+        m_onDone = nullptr;
+        m_cancel = false;
+        fail(tr("Could not start %1").arg(m_processCommand));
     });
     refreshDevicesValue();
     if (m_device.isEmpty())
@@ -321,9 +388,9 @@ void Backend::refreshDevicesValue() {
 }
 
 void Backend::setMode(QString mode) {
-    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+    if (jobRunning())
         return;
-    if (mode != "rip" && mode != "burn" && mode != "player")
+    if (mode != "rip" && mode != "burn" && mode != "player" && mode != "download")
         return;
     if (m_mode == mode)
         return;
@@ -398,6 +465,15 @@ void Backend::setMp3Quality(QString quality) {
     emit mp3QualityChanged();
 }
 
+void Backend::setDownloadBitrate(QString bitrate) {
+    static const QStringList valid = {QStringLiteral("128"), QStringLiteral("192"),
+                                      QStringLiteral("256"), QStringLiteral("320")};
+    if (!valid.contains(bitrate)) return;
+    if (m_downloadBitrate == bitrate) return;
+    m_downloadBitrate = bitrate;
+    emit downloadBitrateChanged();
+}
+
 void Backend::setProgress(qreal value) {
     const qreal clamped = std::clamp(value, 0.0, 1.0);
     if (m_progress == clamped) return;
@@ -414,6 +490,10 @@ void Backend::setStatus(QString status, QString text) {
 
 void Backend::fail(QString message) {
     m_onDone = nullptr;
+    m_onOutput = nullptr;
+    cleanupDownloadTemp();
+    resetSongBatch();
+    m_downloadDest.clear();
     setProgress(0.0);
     if (m_process.state() != QProcess::NotRunning)
         m_process.kill();
@@ -421,13 +501,17 @@ void Backend::fail(QString message) {
 }
 
 void Backend::runProcess(const QString &command, const QStringList &args,
-                         const std::function<void(int, const QString &)> &done) {
+                         const std::function<void(int, const QString &)> &done,
+                         const std::function<void(const QString &)> &onOutput) {
+    m_processOutput.clear();
+    m_onOutput = onOutput;
     m_onDone = done;
+    m_processCommand = command;
     m_process.start(command, args);
 }
 
 void Backend::scan() {
-    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+    if (jobRunning())
         return;
     if (m_device.isEmpty()) {
         setStatus("error", tr("No CD drive found — connect one"));
@@ -503,6 +587,88 @@ QString Backend::trackFileName(int trackIndex, const QString &title, const QStri
     return QStringLiteral("track-%1 - %2.%3").arg(trackId, sanitizeName(t), ext);
 }
 
+QList<QVariant> Backend::parseSearchResults(const QByteArray &json) {
+    QList<QVariant> results;
+    // Merged output can carry a stray line before the JSON object; take the
+    // outermost object.
+    const int start = json.indexOf('{');
+    const int end = json.lastIndexOf('}');
+    if (start < 0 || end <= start)
+        return results;
+    const QJsonDocument doc = QJsonDocument::fromJson(json.mid(start, end - start + 1));
+    if (!doc.isObject())
+        return results;
+    const QJsonArray entries = doc.object().value("entries").toArray();
+    for (const auto &entry : entries) {
+        const QJsonObject object = entry.toObject();
+        const QString id = object.value("id").toString().trimmed();
+        if (id.isEmpty())
+            continue;
+        QString channel = object.value("channel").toString().trimmed();
+        if (channel.isEmpty())
+            channel = object.value("uploader").toString().trimmed();
+        results << QVariantMap{
+            {"id", id},
+            {"title", object.value("title").toString().trimmed()},
+            {"channel", channel},
+            {"duration", object.value("duration").toDouble(0.0)},
+        };
+    }
+    return results;
+}
+
+QString Backend::downloadFilePath(const QString &outputFolder, const QString &channel, const QString &title) {
+    QString artist = sanitizeName(channel);
+    if (artist.isEmpty())
+        artist = QStringLiteral("YouTube");
+    QString name = sanitizeName(title);
+    if (name.isEmpty())
+        name = QStringLiteral("download");
+    if (name.size() > 120)
+        name = name.left(120).trimmed();
+    const QString folder = outputFolder.isEmpty() ? artist : outputFolder + QLatin1Char('/') + artist;
+    return folder + QLatin1Char('/') + name + QStringLiteral(".mp3");
+}
+
+QStringList Backend::parseSongList(const QString &contents) {
+    QStringList songs;
+    const QStringList lines = contents.split(QLatin1Char('\n'));
+    for (int i = 0; i < lines.size(); ++i) {
+        QString line = lines.at(i);
+        if (i == 0 && line.startsWith(QChar(0xFEFF)))
+            line.remove(0, 1);
+        line = line.trimmed();
+        // Blank lines separate groups; lines starting with # are notes.
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        songs << line;
+    }
+    return songs;
+}
+
+QString Backend::songListFolder(const QString &musicFolder, const QString &filePath) {
+    QString name = sanitizeName(QFileInfo(filePath).completeBaseName());
+    if (name.isEmpty())
+        name = QStringLiteral("Songs");
+    return musicFolder.isEmpty() ? name : musicFolder + QLatin1Char('/') + name;
+}
+
+QString Backend::lyricSearchQuery(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.contains(QStringLiteral("lyric"), Qt::CaseInsensitive))
+        return trimmed;
+    return trimmed + QStringLiteral(" lyric");
+}
+
+int Backend::pickLyricResult(const QList<QVariant> &results) {
+    for (int i = 0; i < results.size(); ++i) {
+        const QString title = results.at(i).toMap().value("title").toString();
+        if (title.contains(QStringLiteral("lyric"), Qt::CaseInsensitive))
+            return i;
+    }
+    return results.isEmpty() ? -1 : 0;
+}
+
 QString Backend::tocString() const {
     if (m_tracks.isEmpty()) return QString();
     QString toc = QStringLiteral("1+%1").arg(m_tracks.size());
@@ -516,7 +682,7 @@ QString Backend::tocString() const {
 }
 
 void Backend::startRip() {
-    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+    if (jobRunning())
         return;
     if (m_tracks.isEmpty()) {
         fail(tr("Scan the CD first"));
@@ -1627,7 +1793,7 @@ void Backend::moveBurnTrack(int from, int to) {
 }
 
 void Backend::startBurn() {
-    if (m_status == "scanning" || m_status == "ripping" || m_status == "burning")
+    if (jobRunning())
         return;
     if (m_albumFolder.isEmpty()) {
         fail(tr("No album selected"));
@@ -1725,14 +1891,359 @@ void Backend::finishBurn() {
 }
 
 void Backend::cancelJob() {
-    if (m_status != "scanning" && m_status != "ripping" && m_status != "burning" && m_status != "updating")
+    if (!jobRunning())
         return;
     m_cancel = true;
     m_onDone = nullptr;
+    m_onOutput = nullptr;
     if (m_process.state() != QProcess::NotRunning)
         m_process.kill();
+    cleanupDownloadTemp();
+    resetSongBatch();
+    m_downloadDest.clear();
     setProgress(0.0);
     setStatus("idle", tr("Cancelled"));
+}
+
+// --- YouTube downloader (yt-dlp) ---
+
+bool Backend::jobRunning() const {
+    return m_status == QLatin1String("scanning") || m_status == QLatin1String("ripping")
+        || m_status == QLatin1String("burning") || m_status == QLatin1String("searching")
+        || m_status == QLatin1String("downloading") || m_status == QLatin1String("updating");
+}
+
+void Backend::cleanupDownloadTemp() {
+    if (!m_downloadTmp.isEmpty())
+        QDir(m_downloadTmp).removeRecursively();
+    m_downloadTmp.clear();
+}
+
+void Backend::handleYtDlpOutput(const QString &chunk) {
+    m_downloadOutput += chunk;
+    static const QRegularExpression progressLine(QStringLiteral(R"(PCT=\s*([0-9]+(?:\.[0-9]+)?)%)"));
+    for (;;) {
+        const int newline = m_downloadOutput.indexOf(QLatin1Char('\n'));
+        if (newline < 0)
+            break;
+        const QString line = m_downloadOutput.left(newline).trimmed();
+        m_downloadOutput.remove(0, newline + 1);
+        const auto match = progressLine.match(line);
+        if (match.hasMatch()) {
+            const double percent = match.captured(1).toDouble();
+            QString text;
+            if (m_batchTotal > 0) {
+                // Spread each song's progress over its share of the list.
+                setProgress((m_batchIndex + percent / 100.0) / m_batchTotal);
+                text = tr("Downloading %1 of %2 — %3%")
+                    .arg(m_batchIndex + 1).arg(m_batchTotal).arg(qRound(percent));
+            } else {
+                setProgress(percent / 100.0);
+                text = tr("Downloading %1… %2%")
+                    .arg(m_downloadTitle, QString::number(qRound(percent)));
+            }
+            if (m_statusText != text) {
+                m_statusText = text;
+                emit statusTextChanged();
+            }
+        } else if (line.contains(QStringLiteral("[ExtractAudio]"))) {
+            const QString text = m_batchTotal > 0
+                ? tr("Converting %1 of %2 to MP3…").arg(m_batchIndex + 1).arg(m_batchTotal)
+                : tr("Converting to MP3…");
+            if (m_statusText != text) {
+                m_statusText = text;
+                emit statusTextChanged();
+            }
+        }
+    }
+}
+
+void Backend::searchYoutube(QString query) {
+    if (jobRunning())
+        return;
+    resetSongBatch();
+    const QString q = query.trimmed();
+    if (q.isEmpty()) {
+        fail(tr("Enter a song or artist to search"));
+        return;
+    }
+    if (QStandardPaths::findExecutable(m_ytDlpCommand).isEmpty()) {
+        fail(tr("yt-dlp is not installed — install the yt-dlp package"));
+        return;
+    }
+    m_searchResults.clear();
+    emit searchResultsChanged();
+    setProgress(0.0);
+    setStatus("searching", tr("Searching YouTube…"));
+    runProcess(m_ytDlpCommand,
+               {"--flat-playlist", "--dump-single-json", "--no-warnings",
+                QStringLiteral("ytsearch10:") + lyricSearchQuery(q)},
+               [this](int exitCode, const QString &output) {
+                   if (exitCode != 0) {
+                       const QString reason = youtubeReason(output);
+                       fail(reason.isEmpty() ? tr("Search failed")
+                                             : tr("Search failed: %1").arg(reason));
+                       return;
+                   }
+                   m_searchResults = parseSearchResults(output.toUtf8());
+                   emit searchResultsChanged();
+                   if (m_searchResults.isEmpty()) {
+                       setStatus("results", tr("No results found — try another search"));
+                   } else {
+                       setStatus("results", tr("%Ln results — pick one to download", "", m_searchResults.size()));
+                   }
+               });
+}
+
+void Backend::downloadSearchResult(int index) {
+    if (jobRunning())
+        return;
+    resetSongBatch();
+    if (index < 0 || index >= m_searchResults.size())
+        return;
+    const QVariantMap result = m_searchResults.at(index).toMap();
+    const QString id = result.value("id").toString();
+    const QString title = result.value("title").toString();
+    if (id.isEmpty()) {
+        fail(tr("Download failed"));
+        return;
+    }
+    if (QStandardPaths::findExecutable(m_ytDlpCommand).isEmpty()) {
+        fail(tr("yt-dlp is not installed — install the yt-dlp package"));
+        return;
+    }
+    const QString dest = uniqueFilePath(downloadFilePath(m_outputFolder,
+                                                         result.value("channel").toString(),
+                                                         title));
+    const QString folder = QFileInfo(dest).absolutePath();
+    if (!QDir().mkpath(folder)) {
+        fail(tr("Download failed: could not create %1").arg(folder));
+        return;
+    }
+    if (!m_tmp.isValid()) {
+        fail(tr("Could not create a temp folder"));
+        return;
+    }
+    cleanupDownloadTemp();
+    m_downloadTmp = m_tmp.path() + QStringLiteral("/download-") + QString::number(++m_downloadRun);
+    if (!QDir().mkpath(m_downloadTmp)) {
+        cleanupDownloadTemp();
+        fail(tr("Could not create a temp folder"));
+        return;
+    }
+    m_downloadDest = dest;
+    m_downloadTitle = title.isEmpty() ? id : title;
+    m_downloadOutput.clear();
+    setProgress(0.0);
+    setStatus("downloading", tr("Downloading %1…").arg(m_downloadTitle));
+    const QString tmpTemplate = m_downloadTmp + QStringLiteral("/%(id)s.%(ext)s");
+    runProcess(m_ytDlpCommand, ytDlpDownloadArgs(m_downloadBitrate, tmpTemplate, id), [this](int exitCode, const QString &output) {
+        if (exitCode != 0) {
+            const QString reason = youtubeReason(output);
+            fail(reason.isEmpty() ? tr("Download failed")
+                                  : tr("Download failed: %1").arg(reason));
+            return;
+        }
+        const QString tmpDir = m_downloadTmp;
+        const QStringList files = QDir(tmpDir).entryList({"*.mp3"}, QDir::Files, QDir::Name);
+        if (files.isEmpty()) {
+            fail(tr("Download failed — no MP3 was produced"));
+            return;
+        }
+        const QString produced = QDir(tmpDir).absoluteFilePath(files.first());
+        const QString dest = m_downloadDest;
+        if (!QFile::copy(produced, dest)) {
+            fail(tr("Download failed: could not save %1").arg(dest));
+            return;
+        }
+        cleanupDownloadTemp();
+        m_downloadDest.clear();
+        m_lastFolder = QFileInfo(dest).absolutePath();
+        emit lastFolderChanged();
+        setProgress(1.0);
+        setStatus("done", tr("Saved in %1").arg(m_lastFolder));
+    }, [this](const QString &chunk) {
+        handleYtDlpOutput(chunk);
+    });
+}
+
+void Backend::resetSongBatch() {
+    m_batchQueries.clear();
+    m_batchFolder.clear();
+    m_batchLastError.clear();
+    m_batchIndex = 0;
+    m_batchTotal = 0;
+    m_batchSaved = 0;
+    m_batchFailed = 0;
+    ++m_batchRun;
+}
+
+void Backend::downloadSongList(QString path) {
+    if (jobRunning())
+        return;
+    resetSongBatch();
+    const QString filePath = path.trimmed();
+    QFile file(filePath);
+    if (filePath.isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        const QString name = QFileInfo(filePath).fileName();
+        fail(tr("Could not read %1").arg(name.isEmpty() ? filePath : name));
+        return;
+    }
+    const QStringList songs = parseSongList(QString::fromUtf8(file.readAll()));
+    file.close();
+    if (songs.isEmpty()) {
+        fail(tr("No songs found in %1").arg(QFileInfo(filePath).fileName()));
+        return;
+    }
+    if (QStandardPaths::findExecutable(m_ytDlpCommand).isEmpty()) {
+        fail(tr("yt-dlp is not installed — install the yt-dlp package"));
+        return;
+    }
+    const QString folder = songListFolder(m_musicFolder, filePath);
+    if (!QDir().mkpath(folder)) {
+        fail(tr("Download failed: could not create %1").arg(folder));
+        return;
+    }
+    m_batchQueries = songs;
+    m_batchFolder = folder;
+    m_batchIndex = 0;
+    m_batchTotal = songs.size();
+    m_batchSaved = 0;
+    m_batchFailed = 0;
+    m_batchLastError.clear();
+    m_downloadDest.clear();
+    setProgress(0.0);
+    startNextBatchSong();
+}
+
+void Backend::startNextBatchSong() {
+    if (m_batchTotal <= 0)
+        return;
+    if (m_batchIndex >= m_batchTotal) {
+        finishSongBatch();
+        return;
+    }
+    const QString query = m_batchQueries.at(m_batchIndex);
+    const int number = m_batchIndex + 1;
+    setProgress(double(m_batchIndex) / double(m_batchTotal));
+    setStatus("downloading", tr("Searching %1 of %2 — %3…").arg(number).arg(m_batchTotal).arg(query));
+    runProcess(m_ytDlpCommand,
+               {"--flat-playlist", "--dump-single-json", "--no-warnings",
+                QStringLiteral("ytsearch5:") + lyricSearchQuery(query)},
+               [this](int exitCode, const QString &output) {
+                   if (exitCode != 0) {
+                       const QString reason = youtubeReason(output);
+                       batchItemFailed(reason.isEmpty() ? tr("Search failed") : reason);
+                       return;
+                   }
+                   const QList<QVariant> results = parseSearchResults(output.toUtf8());
+                   const int pick = pickLyricResult(results);
+                   if (pick < 0) {
+                       batchItemFailed(tr("No results found"));
+                       return;
+                   }
+                   startBatchDownload(results.at(pick).toMap());
+               });
+}
+
+void Backend::startBatchDownload(const QVariantMap &result) {
+    const QString id = result.value("id").toString();
+    const QString title = result.value("title").toString();
+    if (id.isEmpty()) {
+        batchItemFailed(tr("Download failed"));
+        return;
+    }
+    if (!m_tmp.isValid()) {
+        batchItemFailed(tr("Could not create a temp folder"));
+        return;
+    }
+    cleanupDownloadTemp();
+    m_downloadTmp = m_tmp.path() + QStringLiteral("/download-") + QString::number(++m_downloadRun);
+    if (!QDir().mkpath(m_downloadTmp)) {
+        cleanupDownloadTemp();
+        batchItemFailed(tr("Could not create a temp folder"));
+        return;
+    }
+    QString name = sanitizeName(title);
+    if (name.isEmpty())
+        name = id;
+    if (name.size() > 120)
+        name = name.left(120).trimmed();
+    m_downloadDest = uniqueFilePath(m_batchFolder + QLatin1Char('/') + name + QStringLiteral(".mp3"));
+    const QString displayTitle = title.isEmpty() ? id : title;
+    m_downloadTitle = displayTitle;
+    m_downloadOutput.clear();
+    const int number = m_batchIndex + 1;
+    setStatus("downloading", tr("Downloading %1 of %2 — %3").arg(number).arg(m_batchTotal).arg(displayTitle));
+    const QString tmpTemplate = m_downloadTmp + QStringLiteral("/%(id)s.%(ext)s");
+    runProcess(m_ytDlpCommand, ytDlpDownloadArgs(m_downloadBitrate, tmpTemplate, id),
+               [this](int exitCode, const QString &output) {
+                   if (exitCode != 0) {
+                       const QString reason = youtubeReason(output);
+                       batchItemFailed(reason.isEmpty() ? tr("Download failed") : reason);
+                       return;
+                   }
+                   const QString tmpDir = m_downloadTmp;
+                   const QStringList files = QDir(tmpDir).entryList({"*.mp3"}, QDir::Files, QDir::Name);
+                   if (files.isEmpty()) {
+                       batchItemFailed(tr("No MP3 was produced"));
+                       return;
+                   }
+                   const QString produced = QDir(tmpDir).absoluteFilePath(files.first());
+                   const QString dest = m_downloadDest;
+                   if (!QFile::copy(produced, dest)) {
+                       batchItemFailed(tr("Could not save %1").arg(dest));
+                       return;
+                   }
+                   cleanupDownloadTemp();
+                   m_downloadDest.clear();
+                   ++m_batchSaved;
+                   ++m_batchIndex;
+                   startNextBatchSong();
+               },
+               [this](const QString &chunk) {
+                   handleYtDlpOutput(chunk);
+               });
+}
+
+void Backend::batchItemFailed(const QString &reason) {
+    cleanupDownloadTemp();
+    m_downloadDest.clear();
+    if (m_batchLastError.isEmpty())
+        m_batchLastError = reason;
+    ++m_batchFailed;
+    ++m_batchIndex;
+    // Hop through the event loop so a run of failures cannot nest calls, and
+    // skip the step if the batch was cancelled or replaced meanwhile.
+    const int run = m_batchRun;
+    QTimer::singleShot(0, this, [this, run] {
+        if (run == m_batchRun)
+            startNextBatchSong();
+    });
+}
+
+void Backend::finishSongBatch() {
+    const int saved = m_batchSaved;
+    const int total = m_batchTotal;
+    const int failed = m_batchFailed;
+    const QString folder = m_batchFolder;
+    const QString lastError = m_batchLastError;
+    resetSongBatch();
+    if (saved == 0) {
+        setProgress(0.0);
+        if (lastError.isEmpty())
+            setStatus("error", tr("Download failed — no songs were saved"));
+        else
+            setStatus("error", tr("Download failed: %1").arg(lastError));
+        return;
+    }
+    m_lastFolder = folder;
+    emit lastFolderChanged();
+    setProgress(1.0);
+    if (failed > 0)
+        setStatus("done", tr("Saved %1 of %2 songs in %3").arg(saved).arg(total).arg(folder));
+    else
+        setStatus("done", tr("Saved %Ln songs in %1", nullptr, saved).arg(folder));
 }
 
 // --- Metadata lookup (MusicBrainz discid) ---

@@ -30,6 +30,11 @@ int lines(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
+QString readFile(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+}
+
 // ID3v2 sizes are synchsafe quarter-bytes (7 bits per byte).
 QByteArray synchSafeSize(qint64 size) {
     QByteArray out;
@@ -2092,6 +2097,615 @@ private slots:
         Backend backend(nullptr, QString(), "cdparanoia", "ffmpeg", "wodim");
         backend.fetchPlayerCover(); // must not touch the network
         QCOMPARE(backend.playerCoverState(), QString("idle"));
+    }
+
+    void parseSearchResultsReadsYtDlpEntries() {
+        const QByteArray json = R"({"entries":[
+            {"id":"abc","title":"Song A","channel":"Channel A","duration":210},
+            {"id":"def","title":"Song B","uploader":"Uploader B"},
+            {"id":"ghi","title":"Song C","channel":"","uploader":"Fallback"},
+            {"title":"No id"}
+        ]})";
+        const QList<QVariant> results = Backend::parseSearchResults(json);
+        QCOMPARE(results.size(), 3);
+        const QVariantMap first = results.at(0).toMap();
+        QCOMPARE(first.value("id").toString(), QString("abc"));
+        QCOMPARE(first.value("title").toString(), QString("Song A"));
+        QCOMPARE(first.value("channel").toString(), QString("Channel A"));
+        QCOMPARE(first.value("duration").toDouble(), 210.0);
+        const QVariantMap second = results.at(1).toMap();
+        QCOMPARE(second.value("channel").toString(), QString("Uploader B"));
+        QCOMPARE(second.value("duration").toDouble(), 0.0);
+        QCOMPARE(results.at(2).toMap().value("channel").toString(), QString("Fallback"));
+
+        // Noise before the JSON object (e.g. a warning in the merged output) is ignored.
+        QCOMPARE(Backend::parseSearchResults("WARNING: something\n" + json).size(), 3);
+        QCOMPARE(Backend::parseSearchResults(QByteArray("not json")).size(), 0);
+        QCOMPARE(Backend::parseSearchResults(QByteArray()).size(), 0);
+    }
+
+    void downloadFilePathSanitizesChannelAndTitle() {
+        QCOMPARE(Backend::downloadFilePath("/music", "Test Channel", "Test Song"),
+                 QStringLiteral("/music/Test Channel/Test Song.mp3"));
+        QCOMPARE(Backend::downloadFilePath("/music", "", "Song"),
+                 QStringLiteral("/music/YouTube/Song.mp3"));
+        QCOMPARE(Backend::downloadFilePath("/music", "AC/DC", "Back: In/Black?"),
+                 QStringLiteral("/music/AC-DC/Back- In-Black-.mp3"));
+        QCOMPARE(Backend::downloadFilePath("", "Channel", "Song"),
+                 QStringLiteral("Channel/Song.mp3"));
+        QCOMPARE(Backend::downloadFilePath("/music", "Channel", ""),
+                 QStringLiteral("/music/Channel/download.mp3"));
+        // A very long title is trimmed so the file name stays usable.
+        QCOMPARE(Backend::downloadFilePath("/music", "Channel", QString(200, 'x')).size(),
+                 QStringLiteral("/music/Channel/").size() + 120 + 4);
+    }
+
+    void downloadBitrateDefaultsTo320AndRejectsUnknown() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path(), "cdparanoia", "ffmpeg", "wodim");
+        QCOMPARE(backend.downloadBitrate(), QString("320"));
+        backend.setDownloadBitrate("192");
+        QCOMPARE(backend.downloadBitrate(), QString("192"));
+        backend.setDownloadBitrate("256");
+        QCOMPARE(backend.downloadBitrate(), QString("256"));
+        backend.setDownloadBitrate("128");
+        QCOMPARE(backend.downloadBitrate(), QString("128"));
+        backend.setDownloadBitrate("999");
+        QCOMPARE(backend.downloadBitrate(), QString("128"));
+        backend.setDownloadBitrate("high");
+        QCOMPARE(backend.downloadBitrate(), QString("128"));
+    }
+
+    void searchYoutubeRequiresAQuery() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path(), "cdparanoia", "ffmpeg", "wodim");
+        backend.searchYoutube("   ");
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Enter a song or artist")));
+    }
+
+    void searchYoutubeReportsMissingYtDlp() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.path(), "cdparanoia", "ffmpeg", "wodim", "ffprobe",
+                        dir.path() + "/no-yt-dlp");
+        backend.searchYoutube("test");
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("yt-dlp is not installed")));
+    }
+
+    void searchYoutubeListsResults() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[
+            {"id":"abc123","title":"Test Song","channel":"Test Channel","duration":210},
+            {"id":"def456","title":"Second Song","uploader":"Other Uploader","duration":95}
+        ]})");
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = writeFake(dir.path(), "yt-dlp",
+            "printf '%s\\n' \"$@\" >> \"" + log + "\"\n"
+            "cat \"" + json + "\"\n");
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.searchYoutube("daft punk");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        QCOMPARE(backend.searchResults().size(), 2);
+        QCOMPARE(backend.searchResults().at(0).toMap().value("title").toString(), QString("Test Song"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("2 results")));
+        const QString args = readFile(log);
+        QVERIFY(args.contains("--flat-playlist"));
+        QVERIFY(args.contains("--dump-single-json"));
+        QVERIFY(args.contains("ytsearch10:daft punk lyric"));
+    }
+
+    void searchYoutubeReportsNoResults() {
+        QTemporaryDir dir;
+        const QString ytDlp = writeFake(dir.path(), "yt-dlp", "echo '{\"entries\":[]}'\n");
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+        backend.searchYoutube("nothing at all");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        QVERIFY(backend.searchResults().isEmpty());
+        QVERIFY(backend.statusText().contains(QStringLiteral("No results")));
+    }
+
+    void searchYoutubeReportsTheError() {
+        QTemporaryDir dir;
+        const QString ytDlp = writeFake(dir.path(), "yt-dlp",
+            "echo 'ERROR: Unable to download webpage' >&2\nexit 1\n");
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+        backend.searchYoutube("test");
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Search failed")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Unable to download webpage")));
+    }
+
+    // A fake yt-dlp that answers a search from search.json and, for a
+    // download, prints progress and writes an mp3 into the -o directory.
+    static QString fakeYtDlpWithDownload(const QString &dir, const QString &searchJson, const QString &log,
+                                         const QString &downloadBody) {
+        return writeFake(dir, "yt-dlp",
+            "printf '%s\\n' \"$@\" >> \"" + log + "\"\n"
+            "case \"$*\" in\n"
+            "  *ytsearch10:*) cat \"" + searchJson + "\"; exit 0 ;;\n"
+            "esac\n"
+            + downloadBody);
+    }
+
+    static const char *downloadOkBody() {
+        return
+            "out=\"\"\n"
+            "prev=\"\"\n"
+            "for arg in \"$@\"; do\n"
+            "  if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; fi\n"
+            "  prev=\"$arg\"\n"
+            "done\n"
+            "url=\"${@: -1}\"\n"
+            "id=\"${url##*=}\"\n"
+            "dir=$(dirname \"$out\")\n"
+            "mkdir -p \"$dir\"\n"
+            "echo \"PCT= 50.0%\"\n"
+            "echo \"PCT=100.0%\"\n"
+            "echo \"[ExtractAudio] Destination: $dir/$id.mp3\"\n"
+            "echo mp3 > \"$dir/$id.mp3\"\n"
+            "exit 0\n";
+    }
+
+    void downloadSavesMp3UnderChannelWithChosenBitrate() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[
+            {"id":"abc123","title":"Test Song","channel":"Test Channel","duration":210},
+            {"id":"def456","title":"Second Song","uploader":"Other Uploader","duration":95}
+        ]})");
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpWithDownload(dir.path(), json, log, downloadOkBody());
+        const QString music = dir.path() + "/Music";
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.searchYoutube("songs");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        QCOMPARE(backend.searchResults().size(), 2);
+
+        backend.setDownloadBitrate("192");
+        backend.downloadSearchResult(0);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QCOMPARE(backend.progress(), 1.0);
+        QVERIFY(backend.statusText().contains(QStringLiteral("Saved in")));
+        QCOMPARE(backend.lastFolder(), music + "/Test Channel");
+        const QString saved = music + "/Test Channel/Test Song.mp3";
+        QVERIFY(QFile::exists(saved));
+        QCOMPARE(readFile(saved).trimmed(), QString("mp3"));
+
+        const QString args = readFile(log);
+        QVERIFY(args.contains("--audio-format\nmp3"));
+        QVERIFY(args.contains("--audio-quality\n192K"));
+        QVERIFY(args.contains("--embed-metadata"));
+        QVERIFY(args.contains("--embed-thumbnail"));
+        QVERIFY(args.contains("--no-playlist"));
+        QVERIFY(args.contains("https://www.youtube.com/watch?v=abc123"));
+        // Temp files are cleaned up, and nothing from a download leaks into the library.
+        QVERIFY(!QDir(music + "/Test Channel").entryList({"*.part", "*.webm", "*.webp"}, QDir::Files).size());
+
+        // Another bitrate choice and the uploader fallback folder for the second result.
+        backend.setDownloadBitrate("320");
+        backend.downloadSearchResult(1);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(QFile::exists(music + "/Other Uploader/Second Song.mp3"));
+        QVERIFY(readFile(log).contains("--audio-quality\n320K"));
+    }
+
+    void downloadDoesNotOverwriteAnExistingFile() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[{"id":"abc123","title":"Test Song","channel":"Test Channel","duration":210}]})");
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpWithDownload(dir.path(), json, log, downloadOkBody());
+        const QString music = dir.path() + "/Music";
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.searchYoutube("songs");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        backend.downloadSearchResult(0);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        backend.downloadSearchResult(0);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(QFile::exists(music + "/Test Channel/Test Song.mp3"));
+        QVERIFY(QFile::exists(music + "/Test Channel/Test Song (2).mp3"));
+    }
+
+    void downloadReportsTheYtDlpError() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[{"id":"abc123","title":"Test Song","channel":"Test Channel","duration":210}]})");
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpWithDownload(dir.path(), json, log,
+            "echo 'ERROR: [youtube] abc123: Video unavailable' >&2\nexit 1\n");
+        const QString music = dir.path() + "/Music";
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.searchYoutube("songs");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        backend.downloadSearchResult(0);
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Download failed")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Video unavailable")));
+        QVERIFY(!QFile::exists(music + "/Test Channel/Test Song.mp3"));
+    }
+
+    void downloadFailsWithoutAnMp3() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[{"id":"abc123","title":"Test Song","channel":"Test Channel","duration":210}]})");
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpWithDownload(dir.path(), json, log, "exit 0\n");
+        const QString music = dir.path() + "/Music";
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.searchYoutube("songs");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        backend.downloadSearchResult(0);
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("no MP3")));
+    }
+
+    void cancelStopsADownload() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[{"id":"abc123","title":"Test Song","channel":"Test Channel","duration":210}]})");
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpWithDownload(dir.path(), json, log,
+            "out=\"\"\n"
+            "prev=\"\"\n"
+            "for arg in \"$@\"; do\n"
+            "  if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; fi\n"
+            "  prev=\"$arg\"\n"
+            "done\n"
+            "dir=$(dirname \"$out\")\n"
+            "mkdir -p \"$dir\"\n"
+            "echo \"PCT= 50.0%\"\n"
+            "sleep 5\n"
+            "echo mp3 > \"$dir/abc123.mp3\"\n"
+            "exit 0\n");
+        const QString music = dir.path() + "/Music";
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+        backend.searchYoutube("songs");
+        QTRY_COMPARE(backend.status(), QString("results"));
+
+        backend.downloadSearchResult(0);
+        QTRY_COMPARE(backend.status(), QString("downloading"));
+        QTRY_COMPARE(backend.progress(), 0.5);
+        QVERIFY(backend.statusText().contains(QStringLiteral("50%")));
+        backend.cancelJob();
+        QCOMPARE(backend.status(), QString("idle"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cancelled")));
+        QCOMPARE(backend.progress(), 0.0);
+        QVERIFY(!QFile::exists(music + "/Test Channel/Test Song.mp3"));
+    }
+
+    void parseSongListReadsOneSongPerLine() {
+        const QString contents = QString(QChar(0xFEFF)) + QStringLiteral(
+            "# road trip\r\n\r\n  Daft Punk - One More Time  \r\n# note\nQueen - Don't Stop Me Now\n\n");
+        QCOMPARE(Backend::parseSongList(contents),
+                 QStringList({"Daft Punk - One More Time", "Queen - Don't Stop Me Now"}));
+        QVERIFY(Backend::parseSongList(QStringLiteral(" \n# only comments\n\n")).isEmpty());
+    }
+
+    void lyricSearchQueryAddsLyricUnlessAlreadyThere() {
+        QCOMPARE(Backend::lyricSearchQuery("Daft Punk One More Time"),
+                 QStringLiteral("Daft Punk One More Time lyric"));
+        QCOMPARE(Backend::lyricSearchQuery("  queen lyrics  "), QStringLiteral("queen lyrics"));
+        QCOMPARE(Backend::lyricSearchQuery("Song LYRIC video"), QStringLiteral("Song LYRIC video"));
+        QCOMPARE(Backend::lyricSearchQuery("Song"), QStringLiteral("Song lyric"));
+    }
+
+    void pickLyricResultPrefersTitlesWithLyric() {
+        const auto entry = [](const QString &title) {
+            return QVariant(QVariantMap{{"id", "x"}, {"title", title}, {"channel", ""}, {"duration", 0.0}});
+        };
+        QCOMPARE(Backend::pickLyricResult({}), -1);
+        QCOMPARE(Backend::pickLyricResult({entry("Song (Official Video)"), entry("Song (Lyrics)")}), 1);
+        QCOMPARE(Backend::pickLyricResult({entry("Song (Official Video)"), entry("Song (Audio)")}), 0);
+        QCOMPARE(Backend::pickLyricResult({entry("Song"), entry("Other (Lyrics)"), entry("Third (Lyrics)")}), 1);
+    }
+
+    void songListPrefersLyricResults() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        const QString listFile = dir.path() + "/Lyric Picks.txt";
+        QVERIFY(write(listFile, "pick song\nplain song\n"));
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.downloadSongList(listFile);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        const QString folder = music + "/Lyric Picks";
+        QVERIFY(QFile::exists(folder + "/Pick Song (Lyrics).mp3"));
+        QVERIFY(!QFile::exists(folder + "/Pick Song (Official Video).mp3"));
+        // With no lyric title in the results, the top result is used.
+        QVERIFY(QFile::exists(folder + "/Plain Song.mp3"));
+        QVERIFY(!QFile::exists(folder + "/Other Song.mp3"));
+
+        const QString args = readFile(log);
+        QVERIFY(args.contains("ytsearch5:pick song lyric"));
+        QVERIFY(args.contains("ytsearch5:plain song lyric"));
+        QVERIFY(args.contains("https://www.youtube.com/watch?v=ly"));
+        QVERIFY(!args.contains("https://www.youtube.com/watch?v=mv"));
+        QVERIFY(args.contains("https://www.youtube.com/watch?v=plain"));
+        QVERIFY(!args.contains("https://www.youtube.com/watch?v=other"));
+    }
+
+    void songListFolderIsNamedAfterTheTextFile() {
+        QCOMPARE(Backend::songListFolder("/home/u/Music", "/tmp/Road Trip.txt"),
+                 QStringLiteral("/home/u/Music/Road Trip"));
+        QCOMPARE(Backend::songListFolder("/home/u/Music", "/tmp/a:b?.text"),
+                 QStringLiteral("/home/u/Music/a-b-"));
+        QCOMPARE(Backend::songListFolder("/home/u/Music", "/tmp/List"),
+                 QStringLiteral("/home/u/Music/List"));
+        QCOMPARE(Backend::songListFolder("/home/u/Music", ""),
+                 QStringLiteral("/home/u/Music/Songs"));
+        QCOMPARE(Backend::songListFolder("", "/tmp/List.txt"), QStringLiteral("List"));
+    }
+
+    // A fake yt-dlp for the text-file downloader: searches answer a few
+    // known queries, downloads print progress and write an mp3 (or fail).
+    static QString fakeYtDlpForSongList(const QString &dir, const QString &log) {
+        const QStringList lines = {
+            "printf '%s\\n' \"$@\" >> \"__LOG__\"",
+            "mode=download",
+            "for a in \"$@\"; do",
+            "  if [ \"$a\" = \"--flat-playlist\" ]; then mode=search; fi",
+            "done",
+            "if [ \"$mode\" = \"search\" ]; then",
+            "  query=\"\"",
+            "  for a in \"$@\"; do",
+            "    case \"$a\" in ytsearch*:*) query=\"${a#*:}\" ;; esac",
+            "  done",
+            "  case \"$query\" in",
+            "    \"song one lyric\") printf '%s' '{\"entries\":[{\"id\":\"s1\",\"title\":\"Song One\",\"channel\":\"Channel One\",\"duration\":180}]}' ;;",
+            "    \"song two lyric\") printf '%s' '{\"entries\":[{\"id\":\"s2\",\"title\":\"Song Two\",\"channel\":\"Channel Two\",\"duration\":200}]}' ;;",
+            "    \"bad song lyric\") printf '%s' '{\"entries\":[{\"id\":\"bad\",\"title\":\"Bad Song\",\"channel\":\"C\",\"duration\":100}]}' ;;",
+            "    \"slow song lyric\") printf '%s' '{\"entries\":[{\"id\":\"slow\",\"title\":\"Slow Song\",\"channel\":\"C\",\"duration\":100}]}' ;;",
+            "    \"missing lyric\") printf '%s' '{\"entries\":[]}' ;;",
+            "    \"broken lyric\") echo 'ERROR: broken search' >&2; exit 1 ;;",
+            "    \"pick song lyric\") printf '%s' '{\"entries\":[{\"id\":\"mv\",\"title\":\"Pick Song (Official Video)\",\"channel\":\"VEVO\",\"duration\":400},{\"id\":\"ly\",\"title\":\"Pick Song (Lyrics)\",\"channel\":\"Lyrics Channel\",\"duration\":200}]}' ;;",
+            "    \"plain song lyric\") printf '%s' '{\"entries\":[{\"id\":\"plain\",\"title\":\"Plain Song\",\"channel\":\"C\",\"duration\":150},{\"id\":\"other\",\"title\":\"Other Song\",\"channel\":\"C\",\"duration\":160}]}' ;;",
+            "    *) printf '%s' '{\"entries\":[]}' ;;",
+            "  esac",
+            "  exit 0",
+            "fi",
+            "out=\"\"; prev=\"\"",
+            "for arg in \"$@\"; do",
+            "  if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; fi",
+            "  prev=\"$arg\"",
+            "done",
+            "url=\"${@: -1}\"",
+            "id=\"${url##*=}\"",
+            "if [ \"$id\" = \"bad\" ]; then",
+            "  echo \"ERROR: [youtube] bad: Video unavailable\" >&2",
+            "  exit 1",
+            "fi",
+            "dir=$(dirname \"$out\")",
+            "mkdir -p \"$dir\"",
+            "if [ \"$id\" = \"slow\" ]; then",
+            "  echo \"PCT= 50.0%\"",
+            "  sleep 5",
+            "  echo mp3 > \"$dir/$id.mp3\"",
+            "  exit 0",
+            "fi",
+            "echo \"PCT= 50.0%\"",
+            "echo \"PCT=100.0%\"",
+            "echo \"[ExtractAudio] Destination: $dir/$id.mp3\"",
+            "echo mp3 > \"$dir/$id.mp3\"",
+            "exit 0",
+        };
+        return writeFake(dir, "yt-dlp", lines.join('\n').replace(QStringLiteral("__LOG__"), log) + "\n");
+    }
+
+    void songListDownloadsIntoAFolderNamedAfterTheFile() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        const QString listFile = dir.path() + "/Road Trip.txt";
+        QVERIFY(write(listFile, "# trip\nsong one\n\nsong two\n"));
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+        // A different rip output folder must not move the text file's folder.
+        backend.setOutputFolder(dir.path() + "/Elsewhere");
+        backend.setDownloadBitrate("256");
+
+        backend.downloadSongList(listFile);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QCOMPARE(backend.progress(), 1.0);
+        const QString folder = music + "/Road Trip";
+        QCOMPARE(backend.lastFolder(), folder);
+        QVERIFY(backend.statusText().contains(QStringLiteral("Saved 2 songs in")));
+        QVERIFY(backend.statusText().contains(folder));
+        QVERIFY(QFile::exists(folder + "/Song One.mp3"));
+        QVERIFY(QFile::exists(folder + "/Song Two.mp3"));
+        QCOMPARE(readFile(folder + "/Song One.mp3").trimmed(), QString("mp3"));
+        QCOMPARE(readFile(folder + "/Song Two.mp3").trimmed(), QString("mp3"));
+        QCOMPARE(QDir(folder).entryList(QDir::Files).size(), 2);
+        QVERIFY(!QDir(dir.path() + "/Elsewhere").exists());
+
+        const QString args = readFile(log);
+        QVERIFY(args.contains("ytsearch5:song one lyric"));
+        QVERIFY(args.contains("ytsearch5:song two lyric"));
+        QVERIFY(args.contains("https://www.youtube.com/watch?v=s1"));
+        QVERIFY(args.contains("https://www.youtube.com/watch?v=s2"));
+        QVERIFY(args.contains("--audio-quality\n256K"));
+    }
+
+    void songListSkipsFailedSongsAndContinues() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        const QString listFile = dir.path() + "/Mixed.txt";
+        QVERIFY(write(listFile, "song one\nmissing\nbroken\nbad song\nsong two\n"));
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.downloadSongList(listFile);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QCOMPARE(backend.progress(), 1.0);
+        const QString folder = music + "/Mixed";
+        QVERIFY(backend.statusText().contains(QStringLiteral("Saved 2 of 5 songs in")));
+        QVERIFY(QFile::exists(folder + "/Song One.mp3"));
+        QVERIFY(QFile::exists(folder + "/Song Two.mp3"));
+        QCOMPARE(QDir(folder).entryList(QDir::Files).size(), 2);
+    }
+
+    void songListReportsWhenNoSongCouldBeSaved() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        const QString listFile = dir.path() + "/Bad.txt";
+        QVERIFY(write(listFile, "bad song\nmissing\n"));
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.downloadSongList(listFile);
+        QTRY_COMPARE(backend.status(), QString("error"));
+        QCOMPARE(backend.progress(), 0.0);
+        QVERIFY(backend.statusText().contains(QStringLiteral("Download failed")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Video unavailable")));
+        QVERIFY(QDir(music + "/Bad").entryList(QDir::Files).isEmpty());
+    }
+
+    void songListRejectsMissingAndEmptyFiles() {
+        QTemporaryDir dir;
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.downloadSongList(dir.path() + "/nope.txt");
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Could not read nope.txt")));
+
+        const QString empty = dir.path() + "/Empty.txt";
+        QVERIFY(write(empty, "# nothing here\n\n"));
+        backend.downloadSongList(empty);
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("No songs found in Empty.txt")));
+
+        backend.downloadSongList("");
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Could not read")));
+    }
+
+    void songListRequiresYtDlp() {
+        QTemporaryDir dir;
+        const QString listFile = dir.path() + "/Songs.txt";
+        QVERIFY(write(listFile, "song one\n"));
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe",
+                        dir.path() + "/no-yt-dlp");
+        backend.downloadSongList(listFile);
+        QCOMPARE(backend.status(), QString("error"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("yt-dlp is not installed")));
+    }
+
+    void songListDoesNotOverwriteDuplicateTitles() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        const QString listFile = dir.path() + "/Repeats.txt";
+        QVERIFY(write(listFile, "song one\nsong one\n"));
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.downloadSongList(listFile);
+        QTRY_COMPARE(backend.status(), QString("done"));
+        QVERIFY(QFile::exists(music + "/Repeats/Song One.mp3"));
+        QVERIFY(QFile::exists(music + "/Repeats/Song One (2).mp3"));
+    }
+
+    void cancelStopsASongListDownload() {
+        QTemporaryDir dir;
+        const QString music = dir.path() + "/Music";
+        const QString log = dir.path() + "/args.log";
+        const QString ytDlp = fakeYtDlpForSongList(dir.path(), log);
+        const QString listFile = dir.path() + "/Long.txt";
+        QVERIFY(write(listFile, "slow song\nsong two\n"));
+        Backend backend(nullptr, music, "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+
+        backend.downloadSongList(listFile);
+        QTRY_COMPARE(backend.status(), QString("downloading"));
+        // Half of the first of two songs is 25% of the whole list.
+        QTRY_COMPARE(backend.progress(), 0.25);
+        QVERIFY(backend.statusText().contains(QStringLiteral("Downloading 1 of 2")));
+        QVERIFY(backend.statusText().contains(QStringLiteral("50%")));
+        backend.cancelJob();
+        QCOMPARE(backend.status(), QString("idle"));
+        QVERIFY(backend.statusText().contains(QStringLiteral("Cancelled")));
+        QCOMPARE(backend.progress(), 0.0);
+        QTest::qWait(200);
+        QCOMPARE(backend.status(), QString("idle"));
+        QVERIFY(!QFile::exists(music + "/Long/Slow Song.mp3"));
+        QVERIFY(!readFile(log).contains("ytsearch5:song two lyric"));
+    }
+
+    void windowDownloadTabSearchesAndShowsResults() {
+        QTemporaryDir dir;
+        const QString json = dir.path() + "/search.json";
+        write(json, R"({"entries":[{"id":"abc123","title":"A Song","channel":"A Channel","duration":125}]})");
+        const QString ytDlp = writeFake(dir.path(), "yt-dlp", "cat \"" + json + "\"\n");
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, dir.path() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", ytDlp);
+        backend.setDevice(QString());
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QVERIFY(item(window->contentItem(), "tabDownload"));
+        auto *downloadPanel = item(window->contentItem(), "downloadPanel");
+        QVERIFY(downloadPanel);
+        QVERIFY(!downloadPanel->property("visible").toBool());
+
+        QTest::keyClick(window, '4');
+        QTRY_COMPARE(backend.mode(), QString("download"));
+        QTRY_VERIFY(downloadPanel->property("visible").toBool());
+
+        QVERIFY(item(window->contentItem(), "downloadSearch"));
+        QVERIFY(item(window->contentItem(), "downloadSearchButton"));
+        QVERIFY(item(window->contentItem(), "downloadOutputFolder"));
+        QVERIFY(item(window->contentItem(), "downloadBrowseButton"));
+        QVERIFY(item(window->contentItem(), "downloadFileRow"));
+        QVERIFY(item(window->contentItem(), "downloadSongFileButton"));
+        auto *bitratePicker = item(window->contentItem(), "downloadBitrate");
+        QVERIFY(bitratePicker);
+        // The dropdown shows the backend's choice (320 default), and follows it back.
+        QTRY_COMPARE(bitratePicker->property("currentIndex").toInt(), 3);
+        backend.setDownloadBitrate("192");
+        QTRY_COMPARE(bitratePicker->property("currentIndex").toInt(), 1);
+        backend.setDownloadBitrate("128");
+        QTRY_COMPARE(bitratePicker->property("currentIndex").toInt(), 0);
+
+        auto *list = item(window->contentItem(), "downloadResultList");
+        QVERIFY(list);
+        QVERIFY(!list->property("visible").toBool());
+        backend.searchYoutube("test query");
+        QTRY_COMPARE(backend.status(), QString("results"));
+        QTRY_VERIFY(list->property("visible").toBool());
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QTRY_VERIFY(item(window->contentItem(), "downloadResultButton"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void windowPlayerTabShowsPlayerPanel() {

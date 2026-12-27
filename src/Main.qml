@@ -21,9 +21,9 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool busy: backend.status === "scanning" || backend.status === "ripping" || backend.status === "burning" || backend.status === "updating"
+    readonly property bool busy: backend.status === "scanning" || backend.status === "searching" || backend.status === "downloading" || backend.status === "ripping" || backend.status === "burning" || backend.status === "updating"
 
-    readonly property bool textFocused: deviceField.activeFocus || albumNameField.activeFocus || burnDeviceField.activeFocus
+    readonly property bool textFocused: deviceField.activeFocus || albumNameField.activeFocus || outputFolderField.activeFocus || burnDeviceField.activeFocus || downloadSearchField.activeFocus || downloadOutputFolderField.activeFocus
 
     // soft tints used throughout the card UI (built once, not per frame)
     readonly property color cardFill: Qt.rgba(theme.foreground.red, theme.foreground.green, theme.foreground.blue, 0.045)
@@ -71,12 +71,19 @@ ApplicationWindow {
             backend.refreshAlbums();
         }
     }
+    Shortcut {
+        sequence: "4"
+        enabled: !win.busy && !win.textFocused
+        onActivated: backend.setMode("download")
+    }
 
     function primaryAction() {
         if (backend.mode === "burn") {
             backend.startBurn();
         } else if (backend.mode === "player") {
             backend.togglePlayPause();
+        } else if (backend.mode === "download") {
+            backend.searchYoutube(downloadSearchField.text);
         } else if (backend.hasTracks()) {
             backend.startRip();
         } else {
@@ -320,7 +327,43 @@ Item {
                     }
                 }
 
-                            }
+                Item {
+                    id: tabDownload
+                    objectName: "tabDownload"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    property bool hovered: false
+                    property bool active: backend.mode === "download"
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -8
+                        radius: 20
+                        color: Qt.alpha(theme.accent, tabDownload.active ? 0.26 : 0.0)
+                        Behavior on color { ColorAnimation { duration: 200 } }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 15
+                        color: tabDownload.active ? theme.accent : (tabDownload.hovered ? win.hoverFill : Qt.rgba(0, 0, 0, 0))
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        text: qsTr("Download")
+                        font.bold: true
+                        font.pixelSize: 13
+                        color: tabDownload.active ? theme.accentForeground : (tabDownload.hovered ? theme.foreground : theme.colors.muted)
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: backend.setMode("download")
+                        onEntered: tabDownload.hovered = true
+                        onExited: tabDownload.hovered = false
+                    }
+                }
+            }
         }
 
         Item {
@@ -1007,6 +1050,275 @@ Item {
             }
 
             Item {
+                id: downloadPanel
+                objectName: "downloadPanel"
+                anchors.fill: parent
+                anchors.topMargin: 16
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                anchors.bottomMargin: 16
+                visible: backend.mode === "download"
+
+                Item {
+                    id: downloadSearchRow
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Search")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        TextField {
+                            id: downloadSearchField
+                            objectName: "downloadSearch"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Song or artist")
+                            enabled: !win.busy
+                            onAccepted: backend.searchYoutube(text)
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "downloadSearchButton"
+                            text: qsTr("Search")
+                            enabled: !win.busy && downloadSearchField.text.trim().length > 0
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.searchYoutube(downloadSearchField.text)
+                        }
+                    }
+                }
+
+                Item {
+                    id: downloadOutputRow
+                    anchors.top: downloadSearchRow.bottom
+                    anchors.topMargin: 12
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Where to save")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        TextField {
+                            id: downloadOutputFolderField
+                            objectName: "downloadOutputFolder"
+                            Layout.fillWidth: true
+                            text: backend.outputFolder
+                            onTextChanged: backend.setOutputFolder(text)
+                            Material.roundedScale: theme.radius
+                        }
+                        Button {
+                            objectName: "downloadBrowseButton"
+                            text: qsTr("Browse")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: downloadFolderDialog.open()
+                        }
+                    }
+                }
+
+                Item {
+                    id: downloadBitrateRow
+                    anchors.top: downloadOutputRow.bottom
+                    anchors.topMargin: 12
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    property var bitrateLabels: ["128 kbps", "192 kbps", "256 kbps", "320 kbps"]
+                    property var bitrateValues: ["128", "192", "256", "320"]
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("MP3 bitrate")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        ComboBox {
+                            id: downloadBitrateSelector
+                            objectName: "downloadBitrate"
+                            Layout.fillWidth: true
+                            model: downloadBitrateRow.bitrateLabels
+                            currentIndex: downloadBitrateRow.bitrateValues.indexOf(backend.downloadBitrate)
+                            enabled: !win.busy
+                            onActivated: function(index) {
+                                if (index >= 0 && index < downloadBitrateRow.bitrateValues.length)
+                                    backend.setDownloadBitrate(downloadBitrateRow.bitrateValues[index]);
+                            }
+                            Material.roundedScale: theme.radius
+                        }
+                    }
+                }
+
+                Item {
+                    id: downloadFileRow
+                    objectName: "downloadFileRow"
+                    anchors.top: downloadBitrateRow.bottom
+                    anchors.topMargin: 12
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 48
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 10
+                        Label {
+                            text: qsTr("Text file")
+                            width: 80
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.colors.muted
+                            font.pixelSize: 12
+                            font.bold: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("One song per line — saved in a folder named after the file in your Music folder")
+                            color: theme.colors.muted
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+                        Button {
+                            objectName: "downloadSongFileButton"
+                            text: qsTr("Choose file…")
+                            enabled: !win.busy
+                            Material.roundedScale: theme.radius
+                            onClicked: songListDialog.open()
+                        }
+                    }
+                }
+
+                FileDialog {
+                    id: songListDialog
+                    objectName: "songListDialog"
+                    title: qsTr("Choose a text file of songs")
+                    nameFilters: [qsTr("Text files (*.txt)"), qsTr("All files (*)")]
+                    onAccepted: backend.downloadSongList(decodeURIComponent(String(selectedFile).replace("file://", "")))
+                }
+
+                FolderDialog {
+                    id: downloadFolderDialog
+                    objectName: "downloadFolderDialog"
+                    title: qsTr("Choose where to save downloads")
+                    currentFolder: Qt.resolvedUrl("file://" + backend.outputFolder)
+                    onAccepted: backend.setOutputFolder(String(selectedFolder).replace("file://", ""))
+                }
+
+                Item {
+                    id: downloadResultsArea
+                    anchors.top: downloadFileRow.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: downloadNote.top
+                    anchors.topMargin: 12
+                    anchors.bottomMargin: 6
+
+                    Label {
+                        id: downloadEmpty
+                        visible: backend.searchResults.length === 0
+                        anchors.centerIn: parent
+                        text: qsTr("Search for music to download")
+                        color: theme.colors.muted
+                        font.pixelSize: 15
+                    }
+
+                    ListView {
+                        objectName: "downloadResultList"
+                        visible: backend.searchResults.length > 0
+                        anchors.fill: parent
+                        clip: true
+                        model: backend.searchResults
+                        delegate: RowLayout {
+                            id: downloadResultDelegate
+                            width: ListView.view ? ListView.view.width : 600
+                            height: 46
+                            spacing: 10
+                            Rectangle {
+                                width: 34
+                                height: 22
+                                radius: 6
+                                color: win.pillFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: (index + 1).toString()
+                                    color: theme.colors.muted
+                                    font.pixelSize: 12
+                                    font.family: "monospace"
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    color: theme.foreground
+                                    font.pixelSize: 13
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.channel
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Rectangle {
+                                width: 62
+                                height: 22
+                                radius: 6
+                                color: win.trackFill
+                                border.width: 1
+                                border.color: win.cardBorder
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: modelData.duration > 0 ? win.formatTime(modelData.duration) : "—"
+                                    color: theme.colors.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                }
+                            }
+                            Button {
+                                objectName: "downloadResultButton"
+                                text: qsTr("Download")
+                                enabled: !win.busy
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.downloadSearchResult(index)
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    id: downloadNote
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    text: qsTr("Only download videos you have the right to use.")
+                    color: theme.colors.muted
+                    font.pixelSize: 11
+                }
+            }
+
+            Item {
                 id: playerPanel
                 objectName: "playerPanel"
                 anchors.fill: parent
@@ -1412,7 +1724,7 @@ Item {
                     anchors.bottom: parent.bottom
                     anchors.leftMargin: 2
                     anchors.rightMargin: 2
-                    width: Math.max(0, (parent.width - 4) * (backend.status === "scanning" ? 0.55 : backend.progress))
+                    width: Math.max(0, (parent.width - 4) * (backend.status === "scanning" || backend.status === "searching" ? 0.55 : backend.progress))
                     clip: true
                     Rectangle {
                         anchors.fill: parent
@@ -1429,7 +1741,7 @@ Item {
                 Item {
                     anchors.fill: parent
                     clip: true
-                    visible: backend.status === "scanning"
+                    visible: backend.status === "scanning" || backend.status === "searching"
                     Rectangle {
                         id: progressShimmer
                         width: parent.width * 0.38
@@ -1448,7 +1760,7 @@ Item {
                             to: progressTrack.width * 1.05
                             duration: 1100
                             loops: Animation.Infinite
-                            running: backend.status === "scanning"
+                            running: backend.status === "scanning" || backend.status === "searching"
                         }
                     }
                 }
@@ -1528,11 +1840,12 @@ Item {
                 anchors.centerIn: parent
                 spacing: 20
                 readonly property var hints: [
-                    { keys: "Space", text: qsTr("Scan, rip or burn") },
+                    { keys: "Space", text: qsTr("Scan, rip, burn or search") },
                     { keys: "?", text: qsTr("Show or hide the shortcuts") },
                     { keys: "1", text: qsTr("Home mode") },
                     { keys: "2", text: qsTr("Rip mode") },
                     { keys: "3", text: qsTr("Burn mode") },
+                    { keys: "4", text: qsTr("Download mode") },
                     { keys: "Q", text: qsTr("Quit") }
                 ]
                 Repeater {

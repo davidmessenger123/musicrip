@@ -15,9 +15,10 @@
 #include <QAudioOutput>
 
 // Backend state for MusicRip: scanning an audio CD (via cdparanoia), ripping
-// its tracks under ~/Music/<album>/ as FLAC or MP3, and burning a folder of
-// music to a blank audio CD (via ffmpeg + wodim). It reports progress as
-// simple QVariants the window can bind directly.
+// its tracks under ~/Music/<album>/ as FLAC or MP3, burning a folder of
+// music to a blank audio CD (via ffmpeg + wodim), and searching YouTube and
+// downloading a result as MP3 (via yt-dlp). It reports progress as simple
+// QVariants the window can bind directly.
 class Backend : public QObject {
     Q_OBJECT
 
@@ -27,7 +28,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString format READ format NOTIFY formatChanged)            // "flac" | "mp3"
     Q_PROPERTY(QString outputFolder READ outputFolder NOTIFY outputFolderChanged)   // folder ripped tracks are saved under
     Q_PROPERTY(QString mp3Quality READ mp3Quality NOTIFY mp3QualityChanged)         // "high" | "standard" | "low"
-    Q_PROPERTY(QString status READ status NOTIFY statusChanged)            // idle|scanning|scanned|ripping|done|error|burning|burnDone
+    Q_PROPERTY(QString downloadBitrate READ downloadBitrate NOTIFY downloadBitrateChanged) // "128" | "192" | "256" | "320"
+    Q_PROPERTY(QList<QVariant> searchResults READ searchResults NOTIFY searchResultsChanged) // {id, title, channel, duration}
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)            // idle|scanning|scanned|searching|results|downloading|ripping|done|error|burning|updating
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QList<QVariant> tracks READ tracks NOTIFY tracksChanged)      // {number: int, seconds: double}
     Q_PROPERTY(int rippedCount READ rippedCount NOTIFY rippedCountChanged)
@@ -71,7 +74,8 @@ public:
                      QString ffmpegCommand = "ffmpeg",
                      QString burnCommand = "wodim",
                      QString ffprobeCommand = "ffprobe",
-                     QString currentVersion = "0.11.1",
+                     QString ytDlpCommand = "yt-dlp",
+                     QString currentVersion = "0.12.0",
                      QString updateRepo = QStringLiteral("davidmessenger123/musicrip"));
 
     QString mode() const { return m_mode; }
@@ -80,6 +84,8 @@ public:
     QString format() const { return m_format; }
     QString outputFolder() const { return m_outputFolder; }
     QString mp3Quality() const { return m_mp3Quality; }
+    QString downloadBitrate() const { return m_downloadBitrate; }
+    QList<QVariant> searchResults() const { return m_searchResults; }
     QString status() const { return m_status; }
     QString statusText() const { return m_statusText; }
     QList<QVariant> tracks() const { return m_tracks; }
@@ -125,6 +131,14 @@ public:
     static QString albumFolderPath(const QString &musicFolder, const QString &artist, const QString &album);
     static QString trackFileName(int trackIndex, const QString &title, const QString &format);
 
+    // Pure helpers for the YouTube downloader, kept test-visible.
+    static QList<QVariant> parseSearchResults(const QByteArray &json);
+    static QString downloadFilePath(const QString &outputFolder, const QString &channel, const QString &title);
+    static QStringList parseSongList(const QString &contents);
+    static QString songListFolder(const QString &musicFolder, const QString &filePath);
+    static QString lyricSearchQuery(const QString &query);
+    static int pickLyricResult(const QList<QVariant> &results);
+
     // Pure helper, kept test-visible: embedded artwork of a single track.
     QString embeddedArtwork(const QString &path) const;
 
@@ -149,6 +163,10 @@ public:
     Q_INVOKABLE void setFormat(QString format);
     Q_INVOKABLE void setOutputFolder(QString path);
     Q_INVOKABLE void setMp3Quality(QString quality);
+    Q_INVOKABLE void setDownloadBitrate(QString bitrate);
+    Q_INVOKABLE void searchYoutube(QString query);
+    Q_INVOKABLE void downloadSearchResult(int index);
+    Q_INVOKABLE void downloadSongList(QString path);
     Q_INVOKABLE void scan();
     Q_INVOKABLE void startRip();
     Q_INVOKABLE void refreshAlbums();
@@ -188,6 +206,8 @@ signals:
     void formatChanged();
     void outputFolderChanged();
     void mp3QualityChanged();
+    void downloadBitrateChanged();
+    void searchResultsChanged();
     void statusChanged();
     void statusTextChanged();
     void tracksChanged();
@@ -224,10 +244,19 @@ private:
     void refreshDevicesValue();
     void loadArtwork(const QString &path);
     QStringList findDevices() const;
+    bool jobRunning() const;
     void setStatus(QString status, QString text);
     void fail(QString message);
     void runProcess(const QString &command, const QStringList &args,
-                    const std::function<void(int exitCode, const QString &output)> &done);
+                    const std::function<void(int exitCode, const QString &output)> &done,
+                    const std::function<void(const QString &output)> &onOutput = nullptr);
+    void handleYtDlpOutput(const QString &chunk);
+    void cleanupDownloadTemp();
+    void resetSongBatch();
+    void startNextBatchSong();
+    void startBatchDownload(const QVariantMap &result);
+    void batchItemFailed(const QString &reason);
+    void finishSongBatch();
     void startRipTrack(int index);
     void convertTrack(int index, const QString &in);
     void finishRip();
@@ -262,6 +291,7 @@ private:
     QString m_burnCommand;
     QString m_burnSpeed = "auto";
     QString m_ffprobeCommand;
+    QString m_ytDlpCommand;
     QString m_currentVersion;
     QString m_updateRepo;
     QString m_updateState = "idle";
@@ -275,6 +305,21 @@ private:
     QString m_format = "flac";
     QString m_outputFolder;
     QString m_mp3Quality = "standard";
+    QString m_downloadBitrate = "320";
+    QList<QVariant> m_searchResults;
+    QString m_downloadTitle;
+    QString m_downloadDest;
+    QString m_downloadTmp;
+    QString m_downloadOutput;
+    int m_downloadRun = 0;
+    QStringList m_batchQueries;
+    QString m_batchFolder;
+    QString m_batchLastError;
+    int m_batchIndex = 0;
+    int m_batchTotal = 0;
+    int m_batchSaved = 0;
+    int m_batchFailed = 0;
+    int m_batchRun = 0;
     QString m_status = "idle";
     QString m_statusText;
     QList<QVariant> m_tracks;
@@ -334,6 +379,9 @@ private:
     QStringList m_burnFiles;
     QList<QString> m_outputFiles;
     QProcess m_process;
+    QString m_processCommand;
+    QByteArray m_processOutput;
     std::function<void(int exitCode, const QString &output)> m_onDone;
+    std::function<void(const QString &output)> m_onOutput;
     bool m_cancel = false;
 };

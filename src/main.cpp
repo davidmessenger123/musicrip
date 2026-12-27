@@ -23,7 +23,7 @@
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("musicrip");
-    app.setApplicationVersion("0.11.1");
+    app.setApplicationVersion("0.12.0");
 
     // Matches the window to musicrip.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
@@ -39,7 +39,7 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    Backend backend(nullptr, QDir::homePath() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", app.applicationVersion());
+    Backend backend(nullptr, QDir::homePath() + "/Music", "cdparanoia", "ffmpeg", "wodim", "ffprobe", "yt-dlp", app.applicationVersion());
     // The update button runs bin/update in the source folder the app was
     // built from — binaries built without that information fall back to the
     // documented ~/Work/musicrip default in the backend.

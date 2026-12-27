@@ -1,15 +1,16 @@
 # MusicRip
 
-Rip CDs to FLAC or MP3, and burn an album to a blank CD in proper Audio CD format for older stereos and cars.
+Rip CDs to FLAC or MP3, burn an album to a blank CD in proper Audio CD format for older stereos and cars, and search YouTube to download a track as MP3.
 
 ![MusicRip](screenshot-rip.png)
 
-Two modes, one window:
+One window, with these modes:
 
 - **Rip** — scans the CD, picks FLAC or MP3 (with a High/Standard/Low MP3 quality selector), and saves the tracks under `<output folder>/<artist>/<album>/` — the output folder defaults to `~/Music` and can be changed in the row above the format buttons. Track names are `track-XX - <title>.<ext>` when the album has titles (see below), otherwise `track-XX.<ext>`.
 - **Burn** — picks an album folder, converts its tracks to stereo 44.1 kHz audio, and writes an Audio CD (via `wodim`) that plays in older stereos.
+- **Download** — searches YouTube (via `yt-dlp`) for lyric videos (the word `lyric` is added to the search unless the query already mentions lyrics) to avoid long music videos with extra audio, lists the results with channel and duration, and saves the chosen one as MP3 under `<output folder>/<channel>/<title>.mp3`. The MP3 bitrate is selectable (128, 192, 256 or 320 kbps). **Choose file…** reads a plain text file with one song per line (blank lines and `#` comments are ignored), downloads the first result whose title mentions lyrics for each line (falling back to the top result), and saves them together in a folder named after the text file inside the Music folder (`~/Music/<file name>/`); songs that fail are skipped. Only download videos you have the right to use; the bitrate is a transcode setting — YouTube's source audio is typically lower bitrate than 320 kbps.
 
-FLAC and MP3 use `ffmpeg`; ripping reads the disc with `cdparanoia`. Both modes refuse to overwrite an existing album folder.
+FLAC and MP3 use `ffmpeg`; ripping reads the disc with `cdparanoia` and downloading and converting uses `yt-dlp` (with `ffmpeg`). Ripping refuses to overwrite an existing album folder; downloads that would collide get a `(2)` suffix instead.
 
 ## Track metadata
 
@@ -35,20 +36,21 @@ MusicRip is a regular Qt 6 / CMake app, built and installed by hand — it is no
    These are the tools the app drives, plus the build toolchain and Qt 6:
 
    - **Ripping:** `cdparanoia`
-   - **Encoding and burn input:** `ffmpeg` (FLAC and MP3 encoders, both included in Arch's `ffmpeg`)
+   - **Encoding, burn input and downloads:** `ffmpeg` (FLAC and MP3 encoders, both included in Arch's `ffmpeg`)
    - **Burning:** `wodim`
+   - **YouTube search and download:** `yt-dlp`
    - **Build:** `base-devel`, `cmake`, `qt6-base`, `qt6-declarative`, `qt6-svg`, `ffmpeg`
 
    On Omarchy:
 
    ```sh
-   omarchy-pkg-add base-devel cmake qt6-base qt6-declarative qt6-svg ffmpeg cdparanoia wodim
+   omarchy-pkg-add base-devel cmake qt6-base qt6-declarative qt6-svg ffmpeg cdparanoia wodim yt-dlp
    ```
 
    or with pacman directly:
 
    ```sh
-   sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg ffmpeg cdparanoia wodim
+   sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg ffmpeg cdparanoia wodim yt-dlp
    ```
 
    Refresh after the package manager finishes, then build and install for your user:
@@ -137,18 +139,21 @@ The desktop file, icon, and license are removed by the same line; nothing outsid
 ## Requirements
 
 - `cdparanoia` (ripping)
-- `ffmpeg` with FLAC and MP3 encoders (encoding and burn input)
+- `ffmpeg` with FLAC and MP3 encoders (encoding, burn input and MP3 conversion)
 - `wodim` (burning)
+- `yt-dlp` (YouTube search and download)
 - Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-svg`) and CMake at build time
 - A CD drive for ripping or burning; without one the window still opens and tells you to connect one
 
-Music folder defaults to `~/Music`. The metadata lookup (MusicBrainz) requires network access; scanning, ripping, and burning work offline.
+Music folder defaults to `~/Music`. The metadata lookup (MusicBrainz) and YouTube search and download require network access; scanning, ripping, and burning work offline.
 
 ## Keyboard
 
-- `Space` — the primary action in the current mode (Scan / Rip / Burn)
-- `1` — Rip mode
-- `2` — Burn mode
+- `Space` — the primary action in the current mode (Scan / Rip / Burn / Search)
+- `1` — Home mode (player)
+- `2` — Rip mode
+- `3` — Burn mode
+- `4` — Download mode
 - `Q` — quit
 - `?` — show the shortcuts
 
@@ -159,7 +164,7 @@ bin/build   # configure and build into build/
 bin/test    # builds and runs the suite with QT_QPA_PLATFORM=offscreen
 ```
 
-The tests drive the real `Main.qml` offscreen and stub the rip/burn tools, so no CD drive is needed; `bin/test -V` shows every Qt test function as it runs.
+The tests drive the real `Main.qml` offscreen and stub the rip, burn and download tools, so no CD drive or network is needed; `bin/test -V` shows every Qt test function as it runs.
 
 CI lives in `.github/workflows/test.yml`. It builds and tests on Arch on every push, reading its dependency list from the PKGBUILD in `omacom/omarchy-pkgs` — the app's package recipe is not in this repository yet, so that workflow does not go green until the recipe lands there. The local check is `bin/test`, always.
 
